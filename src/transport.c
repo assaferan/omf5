@@ -1288,7 +1288,8 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
   vector_t *lgs, *qlgs, u, w;
   square_matrix_t *adj, *rgen;
   Z64 B[QF_RANK][QF_RANK];
-  slong num_gs, num_loops, idx, lc, num_items, cap_items, num_roots, num_nbrs = 0;
+  slong num_gs, num_loops, idx, lc, num_items, cap_items, num_roots, num_nbrs = 0, num_all;
+  int num_auts;
   transport_loop* loops;
   int len;
   int a, i, r, c, chart;
@@ -1431,6 +1432,8 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
   }
   cap_items = 1024;
   stack = (transport_item*)malloc(cap_items * sizeof(transport_item));
+  num_auts = grp->num_gens;
+  num_all = num_auts + num_gs + num_loops;
 
   lc = 0;
   num_roots = 0;
@@ -1489,28 +1492,28 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
 	  }
 	  hist[(((W64)item.cls) << (genus->spinor->num_primes)) | item.bits]++;
 	  lc++;
-	  // its images under the generators
-	  for (a = 0; a < grp->num_gens + num_gs + num_loops; a++) {
-	    const isometry_struct* g = (a < grp->num_gens) ? auts[a] :
-	      ((a < grp->num_gens + num_gs) ? gs[a - grp->num_gens] : NULL);
-	    const transport_loop* l = (g == NULL) ? &(loops[a - grp->num_gens - num_gs]) : NULL;
-	    // a neighbor reached when the stack is full is left for later: it is reached again from another
-	    // one, or begins a new orbit
-	    if (num_items == TRANSPORT_MAX_STACK)
-	      continue;
+	  // its images under the generators. A neighbor reached when the stack is full is left for later: it
+	  // is reached again from another one, or begins a new orbit. The numbers of generators do not change
+	  // here, but the compiler cannot tell through the writes below, so they are read once; and the
+	  // generator is found only for a new image.
+	  for (a = 0; (a < num_all) && (num_items < TRANSPORT_MAX_STACK); a++) {
+	    const isometry_struct* g;
+	    const transport_loop* l;
 	    if (k == 1) {
 	      mat_vec_mod_p(w, rgen[a], item.v, p);
 	      if (!seen_set_insert(&seen, w))
 		continue;
 	      vector_set(child.v, w);
 	    }
-	    else {
+	    g = (a < num_auts) ? auts[a] : ((a < num_auts + num_gs) ? gs[a - num_auts] : NULL);
+	    l = (g == NULL) ? &(loops[a - num_auts - num_gs]) : NULL;
+	    if (k != 1) {
 	      mat_mat_mod(child.B, (g != NULL) ? g->s : l->h, (const Z64 (*)[QF_RANK])item.B, m);
 	      lattice_key(key, &lseen, (const Z64 (*)[QF_RANK])child.B);
 	      if (!lattice_set_insert(&lseen, key))
 		continue;
 	    }
-	    transport_child(&child, &item, a, grp->num_gens, num_gs, g, qlgs, bits_gen, mask, T, loops, adj, p);
+	    transport_child(&child, &item, a, num_auts, num_gs, g, qlgs, bits_gen, mask, T, loops, adj, p);
 	    if (check)
 	      transport_check_child(&child, a, grp->num_gens, num_gs, gen_idx, p, q, genus);
 	    if (num_items == cap_items) {
