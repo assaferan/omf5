@@ -1614,10 +1614,12 @@ static void weight_transport_visit(void* vctx, int i, W64 bits, int det_neg, con
       for (v = 0; (v < 2) && ok; v++) {
 	const slong* wv = C->w64 + QF_RANK * (2 * pt + v);
 	__int128 y[QF_RANK];
-	for (r = 0; r < QF_RANK; r++) {
+	for (r = 0; (r < QF_RANK) && ok; r++) {
+	  __int128 t;
 	  y[r] = 0;
-	  for (k = 0; k < QF_RANK; k++)
-	    y[r] += (__int128)S[k][r] * wv[k];
+	  for (k = 0; (k < QF_RANK) && ok; k++)
+	    if (__builtin_mul_overflow((__int128)S[k][r], (__int128)wv[k], &t) || __builtin_add_overflow(y[r], t, &y[r]))
+	      ok = false;
 	  if ((y[r] > INT64_MAX) || (y[r] < -INT64_MAX))
 	    ok = false;
 	}
