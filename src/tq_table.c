@@ -69,6 +69,7 @@ void tq_table_init(tq_table_t T, const genus_t genus, int q)
   T->isom = (isometry_t**)malloc(h * sizeof(isometry_t*));
   T->spin = (W64**)malloc(h * sizeof(W64*));
   T->line = (vector_t**)malloc(h * sizeof(vector_t*));
+  T->bound = (W64**)malloc(h * sizeof(W64*));
   T->num_lines = (slong*)malloc(h * sizeof(slong));
   // the isotropic lines of a form mod q which is nondegenerate or has a radical of dimension 1 (q does
   // not divide the discriminant, so the radical is 0, or a line at q = 2): at most q^3 + q^2 + q + 1
@@ -85,6 +86,7 @@ void tq_table_init(tq_table_t T, const genus_t genus, int q)
     T->isom[j] = (isometry_t*)malloc(max_lines * sizeof(isometry_t));
     T->spin[j] = (W64*)malloc(max_lines * sizeof(W64));
     T->line[j] = (vector_t*)malloc(max_lines * sizeof(vector_t));
+    T->bound[j] = (W64*)malloc(max_lines * sizeof(W64));
     for (idx = 0; idx < T->size; idx++)
       T->pos[j][idx] = -1;
     T->num_lines[j] = 0;
@@ -116,6 +118,11 @@ void tq_table_init(tq_table_t T, const genus_t genus, int q)
       isometry_init(T->isom[j][n]);
       isometry_mul(T->isom[j][n], s_nbr, hash_isom);
       T->cls[j][n] = i;
+      T->bound[j][n] = 0;
+      for (k = 0; k < QF_RANK * QF_RANK; k++) {
+	Z64 e = T->isom[j][n]->s[k / QF_RANK][k % QF_RANK];
+	T->bound[j][n] |= (W64)((e < 0) ? -e : e);
+      }
 
       // the spinor bits, as for spin_vals: of isoms[j] * isom * isoms[i]^(-1), an isometry of keys[0]
       isometry_init(s_norm);
@@ -152,12 +159,14 @@ void tq_table_clear(tq_table_t T)
     free(T->isom[j]);
     free(T->spin[j]);
     free(T->line[j]);
+    free(T->bound[j]);
   }
   free(T->pos);
   free(T->cls);
   free(T->isom);
   free(T->spin);
   free(T->line);
+  free(T->bound);
   free(T->num_lines);
   return;
 }

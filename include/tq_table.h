@@ -45,6 +45,10 @@
  *                      hecke_col_nbr_data_all_conductors gives for this
  *                      neighbor: (j' << num_primes) | spinor bits
  *     + line (vector_t**) - line[j][k], the normalized vector of the line
+ *     + bound (W64**) - bound[j][k], the bitwise or of the absolute values
+ *                       of the entries of the numerator of isom[j][k], a
+ *                       bound for them (for the carried isometries of
+ *                       -transport)
  *     + num_lines (slong*) - the number of lines of each class, the length
  *                            of these arrays
  *
@@ -61,6 +65,7 @@ typedef struct
   isometry_t** isom;
   W64** spin;
   vector_t** line;
+  W64** bound;
   slong* num_lines;
 } tq_table_struct;
 

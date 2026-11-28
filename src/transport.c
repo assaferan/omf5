@@ -942,6 +942,7 @@ static void mat_mat_mod(Z64 res[QF_RANK][QF_RANK], const square_matrix_t S, cons
 typedef struct {
   square_matrix_t s;
   Z64 denom;
+  W64 bound;  // at least the largest absolute value of the entries of s
 } transport_isom;
 
 typedef struct {
@@ -990,13 +991,90 @@ static void transport_strip(Z64* x, int n, Z64* d, Z64 l)
   }
 }
 
-// res = A B, for A / dA and B / dB, reduced by the powers of p and q common to the entries and the
-// denominator (all of its prime factors); exits if it does not fit in 64 bits
-static void transport_isom_mul(transport_isom* res, const square_matrix_t A, Z64 dA, const square_matrix_t B,
-			       Z64 dB, Z64 p, Z64 q)
+// The exact division by a prime l: for an odd l, x is divisible by l exactly when |x| inv <= lim modulo
+// 2^64, with inv the inverse of l modulo 2^64 and lim = (2^64 - 1) / l, and then x / l = x inv modulo 2^64
+typedef struct {
+  Z64 l;
+  W64 inv;
+  W64 lim;
+} transport_div;
+
+static void transport_div_init(transport_div* t, Z64 l)
+{
+  int i;
+
+  t->l = l;
+  t->inv = 1;
+  t->lim = 0;
+  if (l == 2)
+    return;
+  // Newton's iteration doubles the number of correct bits, from 3 (l l = 1 mod 8)
+  t->inv = (W64)l;
+  for (i = 0; i < 5; i++)
+    t->inv *= 2 - (W64)l * t->inv;
+  t->lim = UINT64_MAX / (W64)l;
+}
+
+static inline bool transport_div_divides(const transport_div* t, Z64 x)
+{
+  W64 a = (x < 0) ? -(W64)x : (W64)x;
+  return a * t->inv <= t->lim;
+}
+
+// as transport_strip, with d not NULL and nonzero; returns the power of l by which they were divided
+static Z64 transport_strip_div(Z64* x, int n, Z64* d, const transport_div* t)
+{
+  int i;
+  Z64 D = 1;
+
+  if (t->l == 2) {
+    W64 o = (W64)(*d);
+    int e;
+    for (i = 0; i < n; i++)
+      o |= (W64)x[i];
+    e = __builtin_ctzll(o);
+    if (e == 0)
+      return 1;
+    for (i = 0; i < n; i++)
+      x[i] >>= e;
+    *d >>= e;
+    return ((Z64)1) << e;
+  }
+  for (;;) {
+    if (!transport_div_divides(t, *d))
+      return D;
+    for (i = 0; i < n; i++)
+      if (!transport_div_divides(t, x[i]))
+	return D;
+    for (i = 0; i < n; i++)
+      x[i] = (Z64)((W64)x[i] * t->inv);
+    *d = (Z64)((W64)(*d) * t->inv);
+    D *= t->l;
+  }
+}
+
+// the bitwise or of the absolute values of the entries of A, a bound for them
+static W64 transport_bound(const square_matrix_t A)
+{
+  W64 o = 0;
+  int r, c;
+
+  for (r = 0; r < QF_RANK; r++)
+    for (c = 0; c < QF_RANK; c++)
+      o |= (W64)((A[r][c] < 0) ? -A[r][c] : A[r][c]);
+  return o;
+}
+
+// res = A B, for A / dA and B / dB, whose entries are at most bA and bB in absolute value, reduced by the
+// powers of p and q common to the entries and the denominator (all of its prime factors); exits if it does
+// not fit in 64 bits
+static void transport_isom_mul(transport_isom* res, const square_matrix_t A, Z64 dA, W64 bA,
+			       const square_matrix_t B, Z64 dB, W64 bB, const transport_div* dp,
+			       const transport_div* dq)
 {
   __int128 acc, d;
   int r, c, k;
+  W64 o = 0;
 
   d = (__int128)dA * dB;
   if ((d > INT64_MAX) || (d < -INT64_MAX)) {
@@ -1004,39 +1082,34 @@ static void transport_isom_mul(transport_isom* res, const square_matrix_t A, Z64
     exit(EXIT_FAILURE);
   }
   // when the entries are below 2^30 in absolute value, the sums of 5 products fit in 64 bits
-  {
-    W64 o = 0;
+  if ((bA | bB) < (((W64)1) << 30)) {
     for (r = 0; r < QF_RANK; r++)
-      for (c = 0; c < QF_RANK; c++)
-	o |= (W64)((A[r][c] < 0) ? -A[r][c] : A[r][c]) | (W64)((B[r][c] < 0) ? -B[r][c] : B[r][c]);
-    if (o < (((W64)1) << 30)) {
-      for (r = 0; r < QF_RANK; r++)
-	for (c = 0; c < QF_RANK; c++) {
-	  Z64 acc64 = 0;
-	  for (k = 0; k < QF_RANK; k++)
-	    acc64 += A[r][k] * B[k][c];
-	  res->s[r][c] = acc64;
-	}
-      res->denom = (Z64)d;
-      transport_strip(&(res->s[0][0]), QF_RANK * QF_RANK, &(res->denom), p);
-      transport_strip(&(res->s[0][0]), QF_RANK * QF_RANK, &(res->denom), q);
-      return;
-    }
-  }
-  for (r = 0; r < QF_RANK; r++)
-    for (c = 0; c < QF_RANK; c++) {
-      acc = 0;
-      for (k = 0; k < QF_RANK; k++)
-	acc += (__int128)A[r][k] * B[k][c];
-      if ((acc > INT64_MAX) || (acc < -INT64_MAX)) {
-	fprintf(stderr, "Error: a carried isometry does not fit in 64 bits\n");
-	exit(EXIT_FAILURE);
+      for (c = 0; c < QF_RANK; c++) {
+	Z64 acc64 = 0;
+	for (k = 0; k < QF_RANK; k++)
+	  acc64 += A[r][k] * B[k][c];
+	res->s[r][c] = acc64;
+	o |= (W64)((acc64 < 0) ? -acc64 : acc64);
       }
-      res->s[r][c] = (Z64)acc;
-    }
+  }
+  else
+    for (r = 0; r < QF_RANK; r++)
+      for (c = 0; c < QF_RANK; c++) {
+	acc = 0;
+	for (k = 0; k < QF_RANK; k++)
+	  acc += (__int128)A[r][k] * B[k][c];
+	if ((acc > INT64_MAX) || (acc < -INT64_MAX)) {
+	  fprintf(stderr, "Error: a carried isometry does not fit in 64 bits\n");
+	  exit(EXIT_FAILURE);
+	}
+	res->s[r][c] = (Z64)acc;
+	o |= (W64)((acc < 0) ? -acc : acc);
+      }
   res->denom = (Z64)d;
-  transport_strip(&(res->s[0][0]), QF_RANK * QF_RANK, &(res->denom), p);
-  transport_strip(&(res->s[0][0]), QF_RANK * QF_RANK, &(res->denom), q);
+  // the entries divided by D are at most o / D
+  o /= (W64)transport_strip_div(&(res->s[0][0]), QF_RANK * QF_RANK, &(res->denom), dp);
+  o /= (W64)transport_strip_div(&(res->s[0][0]), QF_RANK * QF_RANK, &(res->denom), dq);
+  res->bound = o;
 }
 
 // the line mod q of c^(-1) l for the isometry c = S / d from the class C to the frame X, whose inverse
@@ -1153,6 +1226,7 @@ typedef struct {
   vector_t lg[TRANSPORT_MAX_STEPS];
   vector_t qlg[TRANSPORT_MAX_STEPS];  // Q lg[s], for the Gram matrix Q of the frame of the step
   W64 bits[TRANSPORT_MAX_STEPS];
+  W64 gb[TRANSPORT_MAX_STEPS];  // the bounds of the entries of g[s] (T->bound)
   square_matrix_t h;  // the numerator of the product g[len - 1] ... g[0], which moves the lines
 } transport_loop;
 
@@ -1192,6 +1266,7 @@ static void transport_add_loop(transport_loop* loops, slong* num_loops, int len,
     line_of_inverse(l->lg[st], l->g[st], q);
     transport_gram_line(l->qlg[st], keys[T->cls[cls[st]][e[st]]], l->lg[st]);
     l->bits[st] = T->spin[cls[st]][e[st]] & mask;
+    l->gb[st] = T->bound[cls[st]][e[st]];
   }
   (*num_loops)++;
 }
@@ -1201,8 +1276,8 @@ static void transport_add_loop(transport_loop* loops, slong* num_loops, int len,
 // (the line of c_v^(-1) l_g by transport_line, from qlg = Q l_g for the Gram matrix Q of the frame of the
 // item, and the integral multiples adj of the inverses of the Gram matrices of the classes)
 static void transport_step(transport_item* child, const transport_item* item, const isometry_struct* g,
-			   const vector_t qlg, W64 bits_g, W64 mask, const tq_table_t T,
-			   const square_matrix_t* adj, Z64 p)
+			   W64 bound_g, const vector_t qlg, W64 bits_g, W64 mask, const tq_table_t T,
+			   const square_matrix_t* adj, const transport_div* dp, const transport_div* dq)
 {
   transport_isom tmp;
   slong idx;
@@ -1216,8 +1291,9 @@ static void transport_step(transport_item* child, const transport_item* item, co
     exit(EXIT_FAILURE);
   }
   t = T->isom[item->cls][idx];
-  transport_isom_mul(&tmp, g->s, g->denom, item->c.s, item->c.denom, p, T->q);
-  transport_isom_mul(&(child->c), tmp.s, tmp.denom, t->s, t->denom, p, T->q);
+  transport_isom_mul(&tmp, g->s, g->denom, bound_g, item->c.s, item->c.denom, item->c.bound, dp, dq);
+  transport_isom_mul(&(child->c), tmp.s, tmp.denom, tmp.bound, t->s, t->denom, T->bound[item->cls][idx],
+		     dp, dq);
   child->cls = T->cls[item->cls][idx];
   child->bits = item->bits ^ bits_g ^ (T->spin[item->cls][idx] & mask);
 }
@@ -1226,24 +1302,25 @@ static void transport_step(transport_item* child, const transport_item* item, co
 // c_{av} = a c_v for an automorphism, c_{gv} = g c_v t for g (transport_step), and the steps of a loop
 static void transport_child(transport_item* child, const transport_item* item, int a, int num_auts,
 			    int num_gs, const isometry_struct* g, const vector_t* qlgs, const W64* bits_gen,
-			    W64 mask, const tq_table_t T, const transport_loop* loops, const square_matrix_t* adj,
-			    Z64 p)
+			    const W64* bound_gen, W64 mask, const tq_table_t T, const transport_loop* loops,
+			    const square_matrix_t* adj, const transport_div* dp, const transport_div* dq)
 {
   transport_item mid;
 
   if (a < num_auts) {
-    transport_isom_mul(&(child->c), g->s, g->denom, item->c.s, item->c.denom, p, T->q);
+    transport_isom_mul(&(child->c), g->s, g->denom, bound_gen[a], item->c.s, item->c.denom, item->c.bound,
+		       dp, dq);
     child->cls = item->cls;
     child->bits = item->bits ^ bits_gen[a];
   }
   else if (a < num_auts + num_gs)
-    transport_step(child, item, g, qlgs[a - num_auts], bits_gen[a], mask, T, adj, p);
+    transport_step(child, item, g, bound_gen[a], qlgs[a - num_auts], bits_gen[a], mask, T, adj, dp, dq);
   else {
     const transport_loop* l = &(loops[a - num_auts - num_gs]);
     int st;
     mid = *item;
     for (st = 0; st < l->len; st++) {
-      transport_step(child, &mid, l->g[st], l->qlg[st], l->bits[st], mask, T, adj, p);
+      transport_step(child, &mid, l->g[st], l->gb[st], l->qlg[st], l->bits[st], mask, T, adj, dp, dq);
       if (st < l->len - 1)
 	mid = *child;
     }
@@ -1282,7 +1359,8 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
   aut_grp_t grp;
   square_matrix_t nbr;
   isometry_t *auts, *gs, s_nbr, hash_isom;
-  W64 *bits_gen, mask;
+  W64 *bits_gen, *bound_gen, mask;
+  transport_div dp, dq;
   W64 key[LATTICE_KEY_WORDS];
   bool check, is_new, has_root;
   vector_t *lgs, *qlgs, u, w;
@@ -1304,6 +1382,8 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
   square_matrix_t square_one;
 
   assert(q != p);
+  transport_div_init(&dp, p);
+  transport_div_init(&dq, q);
   square_matrix_one(square_one);
   assert((k == 1) || (k == 2));
   assert(gen_idx < T->num_classes);
@@ -1354,14 +1434,19 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
   // the spinor bits of each generator: the spinor norm is multiplicative, so the bits of a product of
   // isometries, normalized to the frame of keys[0], are the XOR of theirs
   bits_gen = (W64*)malloc((grp->num_gens + T->num_lines[gen_idx] + 1) * sizeof(W64));
-  for (a = 0; a < grp->num_gens; a++)
+  // and the bounds of their entries
+  bound_gen = (W64*)malloc((grp->num_gens + T->num_lines[gen_idx] + 1) * sizeof(W64));
+  for (a = 0; a < grp->num_gens; a++) {
     bits_gen[a] = transport_bits(genus, gen_idx, gen_idx, auts[a]);
+    bound_gen[a] = transport_bound(auts[a]->s);
+  }
   for (idx = 0; idx < T->num_lines[gen_idx]; idx++)
     if (T->cls[gen_idx][idx] == gen_idx) {
       isometry_init_set(gs[num_gs], T->isom[gen_idx][idx]);
       line_of_inverse(lgs[num_gs], gs[num_gs], q);
       transport_gram_line(qlgs[num_gs], genus->genus_reps->keys[gen_idx], lgs[num_gs]);
       bits_gen[grp->num_gens + num_gs] = T->spin[gen_idx][idx] & mask;
+      bound_gen[grp->num_gens + num_gs] = T->bound[gen_idx][idx];
       num_gs++;
     }
   // integral multiples of the inverses of the Gram matrices of the classes, for the lines of the steps
@@ -1476,7 +1561,8 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
 	  isometry_init(c0);
 	  isometry_mul(c0, s_nbr, hash_isom);
 	  stack[0].bits = transport_bits(genus, gen_idx, j, c0);
-	  transport_isom_mul(&(stack[0].c), c0->s, c0->denom, square_one, 1, p, q);
+	  transport_isom_mul(&(stack[0].c), c0->s, c0->denom, transport_bound(c0->s), square_one, 1, 1, &dp,
+			     &dq);
 	  isometry_clear(c0);
 	}
 	isometry_clear(hash_isom);
@@ -1513,7 +1599,8 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
 	      if (!lattice_set_insert(&lseen, key))
 		continue;
 	    }
-	    transport_child(&child, &item, a, num_auts, num_gs, g, qlgs, bits_gen, mask, T, loops, adj, p);
+	    transport_child(&child, &item, a, num_auts, num_gs, g, qlgs, bits_gen, bound_gen, mask, T, loops, adj,
+			    &dp, &dq);
 	    if (check)
 	      transport_check_child(&child, a, grp->num_gens, num_gs, gen_idx, p, q, genus);
 	    if (num_items == cap_items) {
@@ -1564,6 +1651,7 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
   free(adj);
   free(loops);
   free(bits_gen);
+  free(bound_gen);
   aut_grp_clear(grp);
 
   return lc;
