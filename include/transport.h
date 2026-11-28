@@ -50,4 +50,13 @@ int hecke_transport_max_prime(void);
 slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx, const genus_t genus,
 					 const tq_table_t T);
 
+// As hecke_col_all_conductors_transport with k = 1, but instead of the histogram, visit(ctx, cls, bits,
+// det_neg, s, d) is called once for each p-neighbor of the class gen_idx, with its class cls, its spinor
+// bits, and the carried isometry s / d from keys[gen_idx] to keys[cls] (in the convention of
+// isometry_is_isom, as s_nbr hash_isom), whose determinant is negative when det_neg is 1.
+typedef void (*transport_visit_fn)(void* ctx, int cls, W64 bits, int det_neg, const square_matrix_t s, Z64 d);
+
+slong hecke_col_transport_visit(transport_visit_fn visit, void* ctx, int p, int gen_idx, const genus_t genus,
+				const tq_table_t T);
+
 #endif // __TRANSPORT_H__

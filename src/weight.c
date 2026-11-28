@@ -235,7 +235,9 @@ square_matrix_t** hecke_matrices_isometries(const genus_t genus, int p)
 #include <flint/fmpz_mpoly.h>
 
 #include "aut_grp.h"
+#include "hecke.h"
 #include "spinor.h"
+#include "transport.h"
 
 // genus.c
 int popcnt(W64 x);
@@ -1431,14 +1433,14 @@ static bool weight_mon_values_64(slong* m, const ulong* ex, slong n, int deg, co
 
 // weight_mom_point in 64 bits, adding to the 128-bit sums of A = mom[i][bits]: false, with nothing added,
 // when a number does not fit. The denominator and its index are those which weight_mom_point finds.
+static bool weight_mom_acc_64(weight_mom_struct* A, int sign, const weight_rep_t W, const slong* X, const slong* Y,
+			      slong D);
+
 static bool weight_mom_point_64(weight_mom_struct* A, int sign, const weight_rep_t W, const isometry_t s,
 				const fmpz* TX, const fmpz* TY, const fmpz_t dt)
 {
-  slong X[QF_RANK], Y[QF_RANK], tx[QF_RANK], ty[QF_RANK], xm[WEIGHT_MOM_MAXMON], ym[WEIGHT_MOM_MAXMON], D, d, u;
-  slong e, kx, ky;
-  int r, k, t;
-  fmpz_t df;
-  __int128 *acc, prod, sum;
+  slong X[QF_RANK], Y[QF_RANK], tx[QF_RANK], ty[QF_RANK], D, u;
+  int r, k;
 
   if ((W->a > WEIGHT_MOM_MAXDEG) || (W->b > WEIGHT_MOM_MAXDEG) || (W->nx > WEIGHT_MOM_MAXMON) || (W->ny > WEIGHT_MOM_MAXMON) ||
       !fmpz_fits_si(dt))
@@ -1458,6 +1460,21 @@ static bool weight_mom_point_64(weight_mom_struct* A, int sign, const weight_rep
     }
   }
   if (__builtin_mul_overflow(fmpz_get_si(dt), (slong)s->inv_denom, &D))
+    return false;
+  return weight_mom_acc_64(A, sign, W, X, Y, D);
+}
+
+// adds the values at the point (X / D, Y / D) to the 128-bit sums of A, as weight_mom_point_64
+static bool weight_mom_acc_64(weight_mom_struct* A, int sign, const weight_rep_t W, const slong* X, const slong* Y,
+			      slong D)
+{
+  slong xm[WEIGHT_MOM_MAXMON], ym[WEIGHT_MOM_MAXMON], d;
+  slong e, kx, ky;
+  int t;
+  fmpz_t df;
+  __int128 *acc, prod, sum;
+
+  if ((W->a > WEIGHT_MOM_MAXDEG) || (W->b > WEIGHT_MOM_MAXDEG) || (W->nx > WEIGHT_MOM_MAXMON) || (W->ny > WEIGHT_MOM_MAXMON))
     return false;
   d = 1;
   for (t = 0; t < W->a + W->b; t++)
@@ -1488,6 +1505,21 @@ static bool weight_mom_point_64(weight_mom_struct* A, int sign, const weight_rep
 }
 #endif
 
+// adds the values at the point (X / D, Y / D) to A
+static void weight_mom_acc_fmpz(weight_mom_struct* A, int sign, const weight_rep_t W, const fmpz* X, const fmpz* Y,
+				const fmpz_t D, fmpz* vec, fmpz* xm, fmpz* ym)
+{
+  fmpz_t d;
+
+  fmpz_init(d);
+  fmpz_pow_ui(d, D, (ulong)(W->a + W->b));
+  if (sign < 0)
+    fmpz_neg(d, d);
+  weight_mom_values(vec, W, X, Y, xm, ym);
+  weight_mom_add(A, d, vec);
+  fmpz_clear(d);
+}
+
 // the contribution of the isometry s to the neighbor class i, with the point (t^(-1) x0, t^(-1) y0) given as
 // the integral vectors TX, TY over dt: adds the values at (h TX / dt, h TY / dt), h = s^(-1), to mom[i][bits]
 static void weight_mom_point(weight_mom_struct** mom, slong i, W64 bits, int sign, const weight_rep_t W,
@@ -1495,7 +1527,7 @@ static void weight_mom_point(weight_mom_struct** mom, slong i, W64 bits, int sig
 			     fmpz* xm, fmpz* ym)
 {
   fmpz X[QF_RANK], Y[QF_RANK];
-  fmpz_t D, d;
+  fmpz_t D;
   int r, k;
 
 #ifdef WEIGHT_MOM_ACC
@@ -1511,15 +1543,9 @@ static void weight_mom_point(weight_mom_struct** mom, slong i, W64 bits, int sig
     }
   }
   fmpz_init(D);
-  fmpz_init(d);
   fmpz_mul_si(D, dt, s->inv_denom);
-  fmpz_pow_ui(d, D, (ulong)(W->a + W->b));
-  if (sign < 0)
-    fmpz_neg(d, d);
-  weight_mom_values(vec, W, X, Y, xm, ym);
-  weight_mom_add(&(mom[i][bits]), d, vec);
+  weight_mom_acc_fmpz(&(mom[i][bits]), sign, W, X, Y, D, vec, xm, ym);
   fmpz_clear(D);
-  fmpz_clear(d);
   for (r = 0; r < QF_RANK; r++) {
     fmpz_clear(X + r);
     fmpz_clear(Y + r);
@@ -1539,6 +1565,204 @@ static void weight_inv_point(fmpz* TX, fmpz* TY, fmpz_t dt, const isometry_t t, 
     }
   }
   fmpz_set_si(dt, t->inv_denom);
+}
+
+// With -transport, the p-neighbors of L_j come with the carried isometry c = S / d from L_j to L_i
+// (hecke_col_transport_visit), which is s_nbr hash_isom of the orbits, so their s = isoms[j] c isoms[i]^(-1)
+// and h = s^(-1) = isoms[i] c^(-1) isoms[j]^(-1). As c^t Q_j c = Q_i, c^(-1) = Q_i^(-1) S^t Q_j / d, so the
+// point h (x, y) is M_i S^t w / D, with w = Q_j isoms[j]^(-1) (x, y) for the class j, M_i = isoms[i] Q_i^(-1)
+// for each class i (with the integral multiple of Q_i^(-1) of fmpz_mat_inv), and D the product of the
+// denominators. The values at the same points are added as by the orbits, in another order, and the
+// isometries can differ from those of the orbits by automorphisms of L_i, which the forms are invariant
+// under, so the eigenvalues are the same.
+typedef struct {
+  weight_mom_struct*** mom;
+  const weight_rep_struct* W;
+  slong npts;
+  fmpz* w;        // w for the points, X then Y: 2 QF_RANK npts entries
+  fmpz_t dj;      // isoms[j]->inv_denom
+  fmpz_mat_struct* M;  // M_i, numerators
+  fmpz* dM;       // their denominators, isoms[i]->denom times that of Q_i^(-1)
+  int* neg_i;     // 1 when det(isoms[i]) < 0
+  int neg_j;
+  bool odd;       // a + b is odd, so the sign of the determinant counts
+  fmpz *vec, *xm, *ym;
+#ifdef WEIGHT_MOM_ACC
+  slong* w64;     // w in 64 bits, when it fits (w_fits)
+  bool w_fits;
+  slong (*M64)[QF_RANK][QF_RANK];
+  bool* M_fits;
+  slong* dM64;
+  slong dj64;
+#endif
+} weight_transport_ctx;
+
+static void weight_transport_visit(void* vctx, int i, W64 bits, int det_neg, const square_matrix_t S, Z64 d)
+{
+  weight_transport_ctx* C = (weight_transport_ctx*)vctx;
+  const weight_rep_struct* W = C->W;
+  int sign = (C->odd && ((det_neg ^ C->neg_j ^ C->neg_i[i]) != 0)) ? -1 : 1;
+  slong pt;
+  int r, k, v;
+
+  for (pt = 0; pt < C->npts; pt++) {
+    weight_mom_struct* A = &(C->mom[pt][i][bits]);
+#ifdef WEIGHT_MOM_ACC
+    if (C->w_fits && C->M_fits[i]) {
+      slong XY[2][QF_RANK], D;
+      bool ok = !__builtin_mul_overflow(C->dj64, (slong)d, &D) && !__builtin_mul_overflow(D, C->dM64[i], &D);
+      for (v = 0; (v < 2) && ok; v++) {
+	const slong* wv = C->w64 + QF_RANK * (2 * pt + v);
+	__int128 y[QF_RANK];
+	for (r = 0; r < QF_RANK; r++) {
+	  y[r] = 0;
+	  for (k = 0; k < QF_RANK; k++)
+	    y[r] += (__int128)S[k][r] * wv[k];
+	  if ((y[r] > INT64_MAX) || (y[r] < -INT64_MAX))
+	    ok = false;
+	}
+	for (r = 0; (r < QF_RANK) && ok; r++) {
+	  __int128 z = 0, t;
+	  for (k = 0; (k < QF_RANK) && ok; k++)
+	    if (__builtin_mul_overflow((__int128)C->M64[i][r][k], y[k], &t) || __builtin_add_overflow(z, t, &z))
+	      ok = false;
+	  if ((z > INT64_MAX) || (z < -INT64_MAX))
+	    ok = false;
+	  XY[v][r] = (slong)z;
+	}
+      }
+      if (ok && weight_mom_acc_64(A, sign, W, XY[0], XY[1], D))
+	continue;
+    }
+#endif
+    {
+      fmpz XY[2][QF_RANK], y[QF_RANK];
+      fmpz_t D;
+      fmpz_init(D);
+      fmpz_mul_si(D, C->dj, d);
+      fmpz_mul(D, D, C->dM + i);
+      for (r = 0; r < QF_RANK; r++)
+	fmpz_init(y + r);
+      for (v = 0; v < 2; v++) {
+	const fmpz* wv = C->w + QF_RANK * (2 * pt + v);
+	for (r = 0; r < QF_RANK; r++) {
+	  fmpz_zero(y + r);
+	  for (k = 0; k < QF_RANK; k++)
+	    fmpz_addmul_si(y + r, wv + k, S[k][r]);
+	}
+	for (r = 0; r < QF_RANK; r++) {
+	  fmpz_init(XY[v] + r);
+	  for (k = 0; k < QF_RANK; k++)
+	    fmpz_addmul(XY[v] + r, fmpz_mat_entry(C->M + i, r, k), y + k);
+	}
+      }
+      weight_mom_acc_fmpz(A, sign, W, XY[0], XY[1], D, C->vec, C->xm, C->ym);
+      for (r = 0; r < QF_RANK; r++) {
+	fmpz_clear(y + r);
+	fmpz_clear(XY[0] + r);
+	fmpz_clear(XY[1] + r);
+      }
+      fmpz_clear(D);
+    }
+  }
+}
+
+// The moments of weight_moments for k = 1 with the table T of -transport: false, with nothing added, when the
+// lines of L_j do not fit in its memory bound.
+static bool weight_moments_transport(weight_mom_struct*** mom, const genus_t genus, const weight_rep_t W, slong j,
+				     int p, slong npts, const fmpz* PX, const fmpz* PY, const tq_table_struct* T,
+				     fmpz* vec, fmpz* xm, fmpz* ym)
+{
+  weight_transport_ctx C;
+  slong h = genus->genus_reps->num_stored, i, pt, n;
+  int r, k, v;
+  fmpz u[QF_RANK];
+  const isometry_struct* Ij = genus->isoms[j];
+
+  C.mom = mom;
+  C.W = W;
+  C.npts = npts;
+  C.odd = (((W->a + W->b) % 2) != 0);
+  C.vec = vec;
+  C.xm = xm;
+  C.ym = ym;
+  C.neg_j = tq_table_det_neg(Ij->s, Ij->denom);
+  fmpz_init_set_si(C.dj, Ij->inv_denom);
+  C.w = _fmpz_vec_init(2 * QF_RANK * npts);
+  for (r = 0; r < QF_RANK; r++)
+    fmpz_init(u + r);
+  for (pt = 0; pt < npts; pt++)
+    for (v = 0; v < 2; v++) {
+      const fmpz* P = ((v == 0) ? PX : PY) + QF_RANK * pt;
+      fmpz* wv = C.w + QF_RANK * (2 * pt + v);
+      // u = isoms[j]^(-1) P (numerator), w = Q_j u
+      for (r = 0; r < QF_RANK; r++) {
+	fmpz_zero(u + r);
+	for (k = 0; k < QF_RANK; k++)
+	  fmpz_addmul_si(u + r, P + k, Ij->s_inv[r][k]);
+      }
+      for (r = 0; r < QF_RANK; r++)
+	for (k = 0; k < QF_RANK; k++)
+	  fmpz_addmul_si(wv + r, u + k, genus->genus_reps->keys[j][r][k]);
+    }
+  for (r = 0; r < QF_RANK; r++)
+    fmpz_clear(u + r);
+  C.M = (fmpz_mat_struct*)malloc(h * sizeof(fmpz_mat_struct));
+  C.dM = _fmpz_vec_init(h);
+  C.neg_i = (int*)malloc(h * sizeof(int));
+  for (i = 0; i < h; i++) {
+    fmpz_mat_t Q, A, I;
+    fmpz_t den;
+    fmpz_mat_init_set_square_matrix(Q, genus->genus_reps->keys[i]);
+    fmpz_mat_init(A, QF_RANK, QF_RANK);
+    fmpz_init(den);
+    fmpz_mat_inv(A, den, Q);
+    fmpz_mat_init_set_square_matrix(I, genus->isoms[i]->s);
+    fmpz_mat_init(C.M + i, QF_RANK, QF_RANK);
+    fmpz_mat_mul(C.M + i, I, A);
+    fmpz_mul_si(C.dM + i, den, genus->isoms[i]->denom);
+    C.neg_i[i] = tq_table_det_neg(genus->isoms[i]->s, genus->isoms[i]->denom);
+    fmpz_mat_clear(I);
+    fmpz_clear(den);
+    fmpz_mat_clear(A);
+    fmpz_mat_clear(Q);
+  }
+#ifdef WEIGHT_MOM_ACC
+  C.w64 = (slong*)malloc(2 * QF_RANK * npts * sizeof(slong));
+  C.w_fits = fmpz_fits_si(C.dj);
+  C.dj64 = C.w_fits ? fmpz_get_si(C.dj) : 0;
+  for (n = 0; n < 2 * QF_RANK * npts; n++) {
+    C.w_fits = C.w_fits && fmpz_fits_si(C.w + n);
+    C.w64[n] = C.w_fits ? fmpz_get_si(C.w + n) : 0;
+  }
+  C.M64 = (slong (*)[QF_RANK][QF_RANK])malloc(h * sizeof(*C.M64));
+  C.M_fits = (bool*)malloc(h * sizeof(bool));
+  C.dM64 = (slong*)malloc(h * sizeof(slong));
+  for (i = 0; i < h; i++) {
+    C.M_fits[i] = fmpz_fits_si(C.dM + i);
+    C.dM64[i] = C.M_fits[i] ? fmpz_get_si(C.dM + i) : 0;
+    for (r = 0; r < QF_RANK; r++)
+      for (k = 0; k < QF_RANK; k++) {
+	C.M_fits[i] = C.M_fits[i] && fmpz_fits_si(fmpz_mat_entry(C.M + i, r, k));
+	C.M64[i][r][k] = C.M_fits[i] ? fmpz_get_si(fmpz_mat_entry(C.M + i, r, k)) : 0;
+      }
+  }
+#endif
+  n = hecke_col_transport_visit(weight_transport_visit, &C, p, (int)j, genus, T);
+#ifdef WEIGHT_MOM_ACC
+  free(C.w64);
+  free(C.M64);
+  free(C.M_fits);
+  free(C.dM64);
+#endif
+  for (i = 0; i < h; i++)
+    fmpz_mat_clear(C.M + i);
+  free(C.M);
+  _fmpz_vec_clear(C.dM, h);
+  free(C.neg_i);
+  _fmpz_vec_clear(C.w, 2 * QF_RANK * npts);
+  fmpz_clear(C.dj);
+  return (n >= 0);
 }
 
 // mom[t][i][b] for the p^k-neighbors of L_j, at the npts integral points (PX + QF_RANK t, PY + QF_RANK t): for
@@ -1587,7 +1811,8 @@ static void weight_moments(weight_mom_struct*** mom, const genus_t genus, const 
     fmpz_mat_clear(nbr_fmpz);
     fmpz_mat_clear(nbr_isom);
   }
-  else {
+  else if (!((hecke_transport_table_for(p) != NULL) &&
+	      weight_moments_transport(mom, genus, W, j, p, npts, PX, PY, hecke_transport_table_for(p), vec, xm, ym))) {
     neighbor_manager_t nbr_man;
     W64* bits_aut = NULL;
     int* sign_aut = NULL;

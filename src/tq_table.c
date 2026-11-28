@@ -44,6 +44,22 @@ slong tq_table_pos(const tq_table_t T, slong j, const vector_t w)
   return (idx < 0) ? -1 : T->pos[j][idx];
 }
 
+int tq_table_det_neg(const square_matrix_t s, Z64 d)
+{
+  fmpz_mat_t S;
+  fmpz_t det;
+  int neg;
+
+  fmpz_mat_init_set_square_matrix(S, s);
+  fmpz_init(det);
+  fmpz_mat_det(det, S);
+  // det(s / d) = det(s) / d^5
+  neg = ((fmpz_sgn(det) < 0) != (d < 0)) ? 1 : 0;
+  fmpz_clear(det);
+  fmpz_mat_clear(S);
+  return neg;
+}
+
 void tq_table_init(tq_table_t T, const genus_t genus, int q)
 {
   slong j, idx, h, n, max_lines;
@@ -70,6 +86,7 @@ void tq_table_init(tq_table_t T, const genus_t genus, int q)
   T->spin = (W64**)malloc(h * sizeof(W64*));
   T->line = (vector_t**)malloc(h * sizeof(vector_t*));
   T->bound = (W64**)malloc(h * sizeof(W64*));
+  T->det_neg = (int**)malloc(h * sizeof(int*));
   T->num_lines = (slong*)malloc(h * sizeof(slong));
   // the isotropic lines of a form mod q which is nondegenerate or has a radical of dimension 1 (q does
   // not divide the discriminant, so the radical is 0, or a line at q = 2): at most q^3 + q^2 + q + 1
@@ -87,6 +104,7 @@ void tq_table_init(tq_table_t T, const genus_t genus, int q)
     T->spin[j] = (W64*)malloc(max_lines * sizeof(W64));
     T->line[j] = (vector_t*)malloc(max_lines * sizeof(vector_t));
     T->bound[j] = (W64*)malloc(max_lines * sizeof(W64));
+    T->det_neg[j] = (int*)malloc(max_lines * sizeof(int));
     for (idx = 0; idx < T->size; idx++)
       T->pos[j][idx] = -1;
     T->num_lines[j] = 0;
@@ -118,6 +136,7 @@ void tq_table_init(tq_table_t T, const genus_t genus, int q)
       isometry_init(T->isom[j][n]);
       isometry_mul(T->isom[j][n], s_nbr, hash_isom);
       T->cls[j][n] = i;
+      T->det_neg[j][n] = tq_table_det_neg(T->isom[j][n]->s, T->isom[j][n]->denom);
       T->bound[j][n] = 0;
       for (k = 0; k < QF_RANK * QF_RANK; k++) {
 	Z64 e = T->isom[j][n]->s[k / QF_RANK][k % QF_RANK];
@@ -160,6 +179,7 @@ void tq_table_clear(tq_table_t T)
     free(T->spin[j]);
     free(T->line[j]);
     free(T->bound[j]);
+    free(T->det_neg[j]);
   }
   free(T->pos);
   free(T->cls);
@@ -167,6 +187,7 @@ void tq_table_clear(tq_table_t T)
   free(T->spin);
   free(T->line);
   free(T->bound);
+  free(T->det_neg);
   free(T->num_lines);
   return;
 }
