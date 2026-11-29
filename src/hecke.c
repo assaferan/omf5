@@ -464,6 +464,11 @@ static bool hecke_use_transport(int p)
   return false;
 }
 
+const tq_table_struct* hecke_transport_table_for(int p)
+{
+  return hecke_use_transport(p) ? hecke_transport_table : NULL;
+}
+
 // As hecke_col_nbr_data_all_conductors, but when hist is not NULL the neighbors are counted in
 // hist[(class << num_primes) | spinor bits] instead of written to spin_vals (which is then not used).
 static slong hecke_col_nbr_data_all_conductors_count(W64* spin_vals, slong* hist, int p, int k, int gen_idx,

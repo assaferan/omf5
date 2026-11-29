@@ -950,6 +950,7 @@ typedef struct {
   Z64 B[QF_RANK][QF_RANK];     // p times a basis of the neighbor mod p^3, for T_{p^2}
   int cls;
   W64 bits;
+  int det_neg;  // 1 when the determinant of c is negative
   transport_isom c;
 } transport_item;
 
@@ -1227,6 +1228,7 @@ typedef struct {
   vector_t qlg[TRANSPORT_MAX_STEPS];  // Q lg[s], for the Gram matrix Q of the frame of the step
   W64 bits[TRANSPORT_MAX_STEPS];
   W64 gb[TRANSPORT_MAX_STEPS];  // the bounds of the entries of g[s] (T->bound)
+  int gneg[TRANSPORT_MAX_STEPS];  // the signs of their determinants (T->det_neg)
   square_matrix_t h;  // the numerator of the product g[len - 1] ... g[0], which moves the lines
 } transport_loop;
 
@@ -1267,6 +1269,7 @@ static void transport_add_loop(transport_loop* loops, slong* num_loops, int len,
     transport_gram_line(l->qlg[st], keys[T->cls[cls[st]][e[st]]], l->lg[st]);
     l->bits[st] = T->spin[cls[st]][e[st]] & mask;
     l->gb[st] = T->bound[cls[st]][e[st]];
+    l->gneg[st] = T->det_neg[cls[st]][e[st]];
   }
   (*num_loops)++;
 }
@@ -1276,7 +1279,7 @@ static void transport_add_loop(transport_loop* loops, slong* num_loops, int len,
 // (the line of c_v^(-1) l_g by transport_line, from qlg = Q l_g for the Gram matrix Q of the frame of the
 // item, and the integral multiples adj of the inverses of the Gram matrices of the classes)
 static void transport_step(transport_item* child, const transport_item* item, const isometry_struct* g,
-			   W64 bound_g, const vector_t qlg, W64 bits_g, W64 mask, const tq_table_t T,
+			   W64 bound_g, int neg_g, const vector_t qlg, W64 bits_g, W64 mask, const tq_table_t T,
 			   const square_matrix_t* adj, const transport_div* dp, const transport_div* dq)
 {
   transport_isom tmp;
@@ -1296,13 +1299,14 @@ static void transport_step(transport_item* child, const transport_item* item, co
 		     dp, dq);
   child->cls = T->cls[item->cls][idx];
   child->bits = item->bits ^ bits_g ^ (T->spin[item->cls][idx] & mask);
+  child->det_neg = item->det_neg ^ neg_g ^ T->det_neg[item->cls][idx];
 }
 
 // the images of an item under the generator a, as in the comments of hecke_col_all_conductors_transport:
 // c_{av} = a c_v for an automorphism, c_{gv} = g c_v t for g (transport_step), and the steps of a loop
 static void transport_child(transport_item* child, const transport_item* item, int a, int num_auts,
 			    int num_gs, const isometry_struct* g, const vector_t* qlgs, const W64* bits_gen,
-			    const W64* bound_gen, W64 mask, const tq_table_t T, const transport_loop* loops,
+			    const W64* bound_gen, const int* neg_gen, W64 mask, const tq_table_t T, const transport_loop* loops,
 			    const square_matrix_t* adj, const transport_div* dp, const transport_div* dq)
 {
   transport_item mid;
@@ -1312,15 +1316,18 @@ static void transport_child(transport_item* child, const transport_item* item, i
 		       dp, dq);
     child->cls = item->cls;
     child->bits = item->bits ^ bits_gen[a];
+    child->det_neg = item->det_neg ^ neg_gen[a];
   }
   else if (a < num_auts + num_gs)
-    transport_step(child, item, g, bound_gen[a], qlgs[a - num_auts], bits_gen[a], mask, T, adj, dp, dq);
+    transport_step(child, item, g, bound_gen[a], neg_gen[a], qlgs[a - num_auts], bits_gen[a], mask, T, adj, dp,
+		   dq);
   else {
     const transport_loop* l = &(loops[a - num_auts - num_gs]);
     int st;
     mid = *item;
     for (st = 0; st < l->len; st++) {
-      transport_step(child, &mid, l->g[st], l->gb[st], l->qlg[st], l->bits[st], mask, T, adj, dp, dq);
+      transport_step(child, &mid, l->g[st], l->gb[st], l->gneg[st], l->qlg[st], l->bits[st], mask, T, adj, dp,
+		     dq);
       if (st < l->len - 1)
 	mid = *child;
     }
@@ -1351,8 +1358,10 @@ static void transport_check_child(transport_item* child, int a, int num_auts, in
 	    (a < num_auts) ? "aut" : ((a < num_auts + num_gs) ? "g" : "loop"), gen_idx, child->cls);
 }
 
-slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx, const genus_t genus,
-					 const tq_table_t T)
+// the column of hecke_col_all_conductors_transport (hist not NULL) or of hecke_col_transport_visit (visit
+// not NULL, k = 1)
+static slong transport_col(slong* hist, transport_visit_fn visit, void* ctx, int p, int k, int gen_idx,
+			   const genus_t genus, const tq_table_t T)
 {
   neighbor_manager_t nbr_man;
   nbr_data_t nd;
@@ -1360,6 +1369,7 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
   square_matrix_t nbr;
   isometry_t *auts, *gs, s_nbr, hash_isom;
   W64 *bits_gen, *bound_gen, mask;
+  int* neg_gen;
   transport_div dp, dq;
   W64 key[LATTICE_KEY_WORDS];
   bool check, is_new, has_root;
@@ -1436,9 +1446,12 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
   bits_gen = (W64*)malloc((grp->num_gens + T->num_lines[gen_idx] + 1) * sizeof(W64));
   // and the bounds of their entries
   bound_gen = (W64*)malloc((grp->num_gens + T->num_lines[gen_idx] + 1) * sizeof(W64));
+  // and the signs of their determinants
+  neg_gen = (int*)malloc((grp->num_gens + T->num_lines[gen_idx] + 1) * sizeof(int));
   for (a = 0; a < grp->num_gens; a++) {
     bits_gen[a] = transport_bits(genus, gen_idx, gen_idx, auts[a]);
     bound_gen[a] = transport_bound(auts[a]->s);
+    neg_gen[a] = tq_table_det_neg(auts[a]->s, 1);
   }
   for (idx = 0; idx < T->num_lines[gen_idx]; idx++)
     if (T->cls[gen_idx][idx] == gen_idx) {
@@ -1447,6 +1460,7 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
       transport_gram_line(qlgs[num_gs], genus->genus_reps->keys[gen_idx], lgs[num_gs]);
       bits_gen[grp->num_gens + num_gs] = T->spin[gen_idx][idx] & mask;
       bound_gen[grp->num_gens + num_gs] = T->bound[gen_idx][idx];
+      neg_gen[grp->num_gens + num_gs] = T->det_neg[gen_idx][idx];
       num_gs++;
     }
   // integral multiples of the inverses of the Gram matrices of the classes, for the lines of the steps
@@ -1561,6 +1575,7 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
 	  isometry_init(c0);
 	  isometry_mul(c0, s_nbr, hash_isom);
 	  stack[0].bits = transport_bits(genus, gen_idx, j, c0);
+	  stack[0].det_neg = (visit != NULL) ? tq_table_det_neg(c0->s, c0->denom) : 0;
 	  transport_isom_mul(&(stack[0].c), c0->s, c0->denom, transport_bound(c0->s), square_one, 1, 1, &dp,
 			     &dq);
 	  isometry_clear(c0);
@@ -1576,7 +1591,12 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
 	    if (item.bits != transport_bits(genus, gen_idx, item.cls, full))
 	      fprintf(stderr, "transport: carried spinor bits differ, class %d -> %d\n", gen_idx, item.cls);
 	  }
-	  hist[(((W64)item.cls) << (genus->spinor->num_primes)) | item.bits]++;
+	  if (check && (visit != NULL) && (item.det_neg != tq_table_det_neg(item.c.s, item.c.denom)))
+	    fprintf(stderr, "transport: carried sign of the determinant differs, class %d -> %d\n", gen_idx, item.cls);
+	  if (hist != NULL)
+	    hist[(((W64)item.cls) << (genus->spinor->num_primes)) | item.bits]++;
+	  else
+	    visit(ctx, item.cls, item.bits, item.det_neg, item.c.s, item.c.denom);
 	  lc++;
 	  // its images under the generators. A neighbor reached when the stack is full is left for later: it
 	  // is reached again from another one, or begins a new orbit. The numbers of generators do not change
@@ -1599,8 +1619,8 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
 	      if (!lattice_set_insert(&lseen, key))
 		continue;
 	    }
-	    transport_child(&child, &item, a, num_auts, num_gs, g, qlgs, bits_gen, bound_gen, mask, T, loops, adj,
-			    &dp, &dq);
+	    transport_child(&child, &item, a, num_auts, num_gs, g, qlgs, bits_gen, bound_gen, neg_gen, mask, T,
+			    loops, adj, &dp, &dq);
 	    if (check)
 	      transport_check_child(&child, a, grp->num_gens, num_gs, gen_idx, p, q, genus);
 	    if (num_items == cap_items) {
@@ -1652,7 +1672,20 @@ slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx,
   free(loops);
   free(bits_gen);
   free(bound_gen);
+  free(neg_gen);
   aut_grp_clear(grp);
 
   return lc;
+}
+
+slong hecke_col_all_conductors_transport(slong* hist, int p, int k, int gen_idx, const genus_t genus,
+					 const tq_table_t T)
+{
+  return transport_col(hist, NULL, NULL, p, k, gen_idx, genus, T);
+}
+
+slong hecke_col_transport_visit(transport_visit_fn visit, void* ctx, int p, int gen_idx, const genus_t genus,
+				const tq_table_t T)
+{
+  return transport_col(NULL, visit, ctx, p, 1, gen_idx, genus, T);
 }

@@ -49,6 +49,8 @@
  *                       of the entries of the numerator of isom[j][k], a
  *                       bound for them (for the carried isometries of
  *                       -transport)
+ *     + det_neg (int**) - det_neg[j][k], 1 when the determinant of
+ *                         isom[j][k] is negative, and 0 otherwise
  *     + num_lines (slong*) - the number of lines of each class, the length
  *                            of these arrays
  *
@@ -66,6 +68,7 @@ typedef struct
   W64** spin;
   vector_t** line;
   W64** bound;
+  int** det_neg;
   slong* num_lines;
 } tq_table_struct;
 
@@ -83,5 +86,8 @@ slong tq_table_pos(const tq_table_t T, slong j, const vector_t w);
 void tq_table_init(tq_table_t T, const genus_t genus, int q);
 
 void tq_table_clear(tq_table_t T);
+
+// 1 when the determinant of the isometry s / d is negative, and 0 otherwise.
+int tq_table_det_neg(const square_matrix_t s, Z64 d);
 
 #endif // __TQ_TABLE_H__
