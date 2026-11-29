@@ -1477,7 +1477,7 @@ static slong factor_degree_on_subspace(const fmpq_mat_t T, const fmpq_mat_t basi
   fmpq_mat_init(T_W, fmpq_mat_nrows(basis_W), fmpq_mat_nrows(basis_W));
   restrict_mat(T_W, T, basis_W);
   fmpq_poly_init(f);
-  fmpq_mat_charpoly(f, T_W);
+  hecke_charpoly(f, T_W);
   fmpq_poly_factor(fac, f);
   deg = (fac->num == 1) ? fmpq_poly_degree(&(fac->p[0])) : 0;
   fmpq_poly_factor_clear(fac);

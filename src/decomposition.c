@@ -244,7 +244,7 @@ bool decomposition_finite_subspace(decomposition_t decomp, const genus_t genus, 
 
   // We factor the characteristic polynomials to obtain the subspaces
   // which are stable by its action
-  fmpq_mat_charpoly(f, T);
+  hecke_charpoly(f, T);
   fmpq_poly_factor(fac, f);
 
   is_complete = true;
