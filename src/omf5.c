@@ -30,6 +30,7 @@
 #include "tq_table.h"
 #include "transport.h"
 #include "weight.h"
+#include "embeddings.h"
 
 #define MAX_STR_LEN 256 // used to prevent buffer overflow from input
 
@@ -138,6 +139,10 @@ int main(int argc, char* argv[])
   bool has_quad, has_format, has_prec, has_p, has_hecke, has_c;
   bool has_genus, has_disc, has_large, has_row, has_isom, has_nonlifts, has_idxs, has_square;
   bool has_transport;
+  bool has_embeddings;
+  int emb_digits, emb_bound;
+  int* combo_vals;
+  int num_combo_vals;
   tq_table_t transport_table;
   int transport_q;
   bool has_noreduce, has_weight, is_weight;
@@ -165,6 +170,11 @@ int main(int argc, char* argv[])
   has_row = has_genus = has_disc = has_large = has_isom = has_nonlifts = has_idxs = false;
   has_square = has_noreduce = has_weight = false;
   has_transport = false;
+  has_embeddings = false;
+  emb_digits = 30;
+  emb_bound = 20;
+  combo_vals = NULL;
+  num_combo_vals = 0;
   weight = weight_b = 0;
   weight_vals = NULL;
   num_weight_vals = 0;
@@ -216,6 +226,48 @@ int main(int argc, char* argv[])
       }
       continue;
     }
+    // -embeddings[=digits[,bound]]
+    if ((strncmp(argv[i], "-embeddings", 11) == 0) && ((argv[i][11] == '\0') || (argv[i][11] == '='))) {
+      has_embeddings = true;
+      if (argv[i][11] == '=') {
+	int* vals = NULL;
+	int num_vals = 0;
+	char* flag = (char*)malloc(strlen(argv[i]) + 1);
+	strcpy(flag, argv[i]);
+	if (!handle_flag_int_seq("embeddings", flag, &vals, &num_vals) || (num_vals > 2) || (vals[0] <= 0) ||
+	    ((num_vals == 2) && (vals[1] < 0))) {
+	  fprintf(stderr, "Error: %s is not -embeddings=digits or -embeddings=digits,bound with digits > 0 and bound >= 0\n", argv[i]);
+	  free(flag);
+	  free(vals);
+	  return EXIT_FAILURE;
+	}
+	emb_digits = vals[0];
+	if (num_vals == 2)
+	  emb_bound = vals[1];
+	free(flag);
+	free(vals);
+      }
+      continue;
+    }
+
+    // -combo=q1,...,qk, with -embeddings
+    if (strncmp(argv[i], "-combo=", 7) == 0) {
+      free(combo_vals);
+      combo_vals = NULL;
+      if (!handle_flag_int_seq("combo", argv[i], &combo_vals, &num_combo_vals) || (num_combo_vals > WEIGHT_COMBO_MAX)) {
+	fprintf(stderr, "Error: %s is not -combo=q1,...,qk with at most %d primes\n", argv[i], WEIGHT_COMBO_MAX);
+	free(combo_vals);
+	return EXIT_FAILURE;
+      }
+      for (j = 0; j < num_combo_vals; j++)
+	if ((combo_vals[j] < 2) || !n_is_prime(combo_vals[j])) {
+	  fprintf(stderr, "Error: %d in %s is not a prime\n", combo_vals[j], argv[i]);
+	  free(combo_vals);
+	  return EXIT_FAILURE;
+	}
+      continue;
+    }
+
     if (strcmp(argv[i], "-square") == 0) {
       has_square = true;
       is_valid = true;
@@ -352,6 +404,8 @@ int main(int argc, char* argv[])
     test_res |= test_weight();
     test_res <<= 1;
     test_res |= test_tq_table();
+    test_res <<= 1;
+    test_res |= test_embeddings();
   }
 
   // a weight (a, b) with b > 0 whose representation is too large is rejected before the genus is computed
@@ -385,6 +439,32 @@ int main(int argc, char* argv[])
 
   if (has_genus && fmpz_is_even(genus->disc) && !spinor_has_prime(genus->spinor, 2))
     fprintf(stderr, "Warning: the bilinear form of the lattice is 0 modulo 2. The forms whose conductor is even are not computed.\n");
+
+  if ((num_combo_vals > 0) && !has_embeddings) {
+    fprintf(stderr, "Error: -combo is supported only with -embeddings\n");
+    if (has_genus)
+      genus_clear(genus);
+    return EXIT_FAILURE;
+  }
+  if (has_embeddings) {
+#ifdef OMF5_HAS_EMBEDDINGS
+    if (!(has_weight && (weight > 0)) || has_hecke || !(has_p || has_prec)) {
+      fprintf(stderr, "Error: -embeddings is supported only with a nonzero -weight and -p=p or -prec=L, without -hecke\n");
+      if (has_genus)
+	genus_clear(genus);
+      return EXIT_FAILURE;
+    }
+    weight_set_embeddings(emb_digits, emb_bound);
+    weight_set_combo(combo_vals, num_combo_vals);
+#else
+    (void)emb_digits;
+    (void)emb_bound;
+    fprintf(stderr, "Error: -embeddings needs omf5 built with FLINT 3\n");
+    if (has_genus)
+      genus_clear(genus);
+    return EXIT_FAILURE;
+#endif
+  }
 
   if (has_genus && has_weight && (weight > 0)) {
     // weights (a, b) with a > 0
@@ -472,6 +552,7 @@ int main(int argc, char* argv[])
 
   if (has_idxs)
     free(idxs);
+  free(combo_vals);
 
   // The exit status is the low 8 bits of the value returned, and the results
   // of -tests take more bits than that. A failure which shows only in the
@@ -593,7 +674,7 @@ bool handle_flag_int_seq(const char* flag_name, const char* param_str, int** fla
 
 int print_param_desc(char* argv[])
 {
-  fprintf(stderr, "Usage: %s [-tests] [-quad=Q] [-format=f] [-prec=L] [-hecke] [-row] [-p=p] [-square] [-genus=g] [-isom] [-disc=d] [-cond=c] [-nonlifts] [-idxs=form_idxs] [-noreduce] [-transport[=M]] [-weight=a[,b]] \n", argv[0]);
+  fprintf(stderr, "Usage: %s [-tests] [-quad=Q] [-format=f] [-prec=L] [-hecke] [-row] [-p=p] [-square] [-genus=g] [-isom] [-disc=d] [-cond=c] [-nonlifts] [-idxs=form_idxs] [-noreduce] [-transport[=M]] [-weight=a[,b]] [-embeddings[=D[,B]]] [-combo=q1,...,qk] \n", argv[0]);
   fprintf(stderr, "The genus can be specified in one of two ways. Either via Q and f - \n");
   fprintf(stderr, "[Q] is the quinary quadratic form (lattice) given as 15 comma-separated integers in a format specified by f,\n");
   fprintf(stderr, "[f] is either 'GG' or 'A', the former for the format in Rama-Toranria webpage, the latter for the Magma format,\n");
@@ -614,5 +695,6 @@ int print_param_desc(char* argv[])
   fprintf(stderr, "If the flag -transport[=M] is supplied, -hecke, -p=p and -prec=L find the classes of the p-neighbors for T_p (and of the p^2-neighbors for T_{p^2}) by carrying them along isometries with entries in Z[1/q], from the q-neighbors of the classes, for the smallest prime q not dividing the discriminant and other than p: only a few neighbors of each class are tested for isometry, and the output is the same. At the weight 0 it is used for T_p and for T_{p^2}, and with -weight for T_p only, carrying the isometries onto the classes as well; the about p^4 p^2-neighbors of T_{p^2} take up to 260 bytes each, so with M = 256 T_{p^2} uses it for p up to about 31. It keeps a bitmap of the lines mod p which it reaches, of 1 bit for each of the about p^3 lines, in at most M MB (256 by default, enough for p up to 1289); at larger primes T_p is computed as without the flag.\n");
   fprintf(stderr, "If the flag -noreduce is supplied, the lattice Q, or the lattices of the genus file, are used in the bases in which they are given. Otherwise a basis is reduced when this lowers the largest diagonal entry of the Gram matrix.\n");
   fprintf(stderr, "If the flag -weight=a,b is supplied with a >= b >= 0 and a > 0 (-weight=a for b = 0), computes the forms of weight (a, b) of the special orthogonal group, which correspond to paramodular forms of weight (a - b + 3, 2b): with -hecke -p=p the Hecke matrices, with -p=p or -prec=L the eigenforms and their eigenvalues, and with -square those of T_{p^2}. With -prec=L the primes are those not dividing the discriminant, as without the weight, and -p=p may divide it. T_p is normalized by p^a and T_{p^2} by p^(2a), so that their eigenvalues are algebraic integers and the factor at p of the spin L-function is 1 - T_p x + p (T_{p^2} + p^(2a) (p^2 + 1)) x^2 - p^(2a+3) T_p x^3 + p^(4a+6) x^4. At a prime p dividing the discriminant exactly once, the eigenvalue of T_p is reported as T_p + p^a, negated when p divides the conductor, as T_p + 1 is without the weight. With -prec=L the types are determined from these factors as without the weight, P (Saito-Kurokawa, only for b = 0), Y (Yoshida) or G, at the primes p with p^2 <= L which do not divide the discriminant, or at the first three of them if there are fewer.\n");
+  fprintf(stderr, "If the flag -embeddings[=D[,B]] is supplied with a nonzero -weight and -p=p or -prec=L (it needs omf5 built with FLINT 3), the eigenvalues of each Galois orbit of forms which are not old, of degree more than B (20 by default), are printed as balls [m +/- r] of D digits (30 by default) at the real embeddings of its field, in the ascending order of the embeddings of the generator, field_embeddings, instead of exactly; and for every form the exact characteristic polynomials of its eigenvalues, from the constant coefficient, and the traces of lambda_p^2. The embeddings come from eigenvectors certified by ball arithmetic, the characteristic polynomials from the eigenvalues modulo primes, as many as a bound which the balls prove needs. The forms of degree at most B, and the old forms, keep their exact eigenvalues. With -combo=q1,...,qk (at most 8 primes), it also prints charpoly_combo, the characteristic polynomial of T_{q1} + 2 T_{q2} + ... + k T_{qk}, of the eigenvalues as they are printed (T_q + q^a, negated when q divides the conductor, at a prime q dividing the discriminant exactly once).\n");
   return -1;
 }

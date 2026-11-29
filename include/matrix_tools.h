@@ -370,6 +370,9 @@ bool square_matrix_change_basis_fits(square_matrix_t res, const fmpz_mat_t t1, c
 // When set, get_eigenvector_on_subspace does not print the characteristic polynomials on stderr (for an
 // eigenvector computed a second time, as the right eigenvectors of the forms of a weight).
 extern bool matrix_tools_quiet;
+// With it, get_eigenvector_on_subspace finds only the field when the characteristic polynomial is
+// irreducible, and leaves the vector zero (for -embeddings, which does not use it)
+extern bool matrix_tools_skip_eigenvector;
 
 bool get_eigenvector_on_subspace(nf_elem_t* evec, nf_t nf, const fmpq_mat_t T, const fmpq_mat_t basis_W);
 

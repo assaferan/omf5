@@ -158,6 +158,18 @@ int print_hecke_matrices_weight(const genus_t genus, int a, int b, int p, int k)
 // 'NULL' when the operator is not an element of the field of the form on its space (see
 // ev_is_scalar_on_old_space). The matrices which the decomposition computed are used again, and the
 // others are computed one operator at a time.
+// -embeddings=digits,bound for print_eigenvalues_weight (FLINT 3 only; digits 0 turns it off): the forms
+// which are not old get their eigenvalues as balls of digits digits at the real embeddings of their
+// fields, unless their degree is at most bound, and the exact characteristic polynomials of their
+// eigenvalues (see embeddings.h and weight_emb_print_form in weight.c)
+void weight_set_embeddings(int digits, int bound);
+
+// -combo=q1,...,qk with -embeddings: also the characteristic polynomials of T_{q1} + 2 T_{q2} + ... + k T_{qk},
+// of the eigenvalues as printed (at a prime dividing the discriminant exactly once, T_q + q^a, negated when q
+// divides the conductor), 'charpoly_combo'; at most WEIGHT_COMBO_MAX primes
+#define WEIGHT_COMBO_MAX 8
+void weight_set_combo(const int* ps, int num);
+
 int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, int num_ps, const int* ps2,
 			     int num_ps2, bool set_types);
 
