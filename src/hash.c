@@ -12,6 +12,7 @@
 // System dependencies
 
 #include <assert.h>
+#include <math.h>
 
 // Required packages dependencies
 
@@ -108,187 +109,59 @@ void hash_table_init(hash_table_t table, hash_t hash_size)
   return;
 }
 
-/* Compute the time spent for an isometry testing, red_cost returns the amount of type spent on reduction */
-// At the moment, done by sampling neighbors, and testing isometries between them.
-// The neighbors are those of at most ISOM_COST_SAMPLE lattices of the table, spread over it: the tests
-// cost about a millisecond each, and NUM_ISOMS tests at every lattice took most of the time of the
-// genus at large discriminants (20 s of 32 s at the discriminant 997).
-double get_isom_cost(const hash_table_t table, double* red_cost)
+// The number of terms of the theta series in the hash, theta_prec, is the one of the smallest expected cost
+// of looking up a lattice: computing the theta series, and then testing it for isometry against the
+// classes of the same hash. These costs are counted in short vectors rather than measured, so that the
+// choice, and with it the path of the program, depends only on the genus. For a reduced lattice, the
+// theta series to theta_prec terms costs about the V vectors of norm at most 2 theta_prec which it
+// enumerates, and CALIB_PREC_COST for each term; an isometry test costs about
+// CALIB_ISOM_FACTOR S^CALIB_ISOM_EXP, with S the average over the classes of the number of vectors of
+// norm at most the largest diagonal entry of their reduced Gram matrix, which the test enumerates. The
+// constants were fitted to timings of the discriminants up to 1000, where S predicts the time of a test
+// (correlation 0.87 of the logarithms) and the choice costs at most 1% more on average than the best one.
+#define CALIB_MAX_THETA_PREC 14
+#define CALIB_PREC_COST 24.0
+#define CALIB_ISOM_FACTOR 6.8
+#define CALIB_ISOM_EXP 1.12
+
+// the numbers of vectors of norms 2, 4, ..., 2 CALIB_MAX_THETA_PREC of q, as hash_form counts them, and
+// the number of vectors of norm at most the largest diagonal entry, both in a reduced basis
+static void calib_counts(int* num_short, int* num_diag, const square_matrix_t q)
 {
-  double isom_cost;
-  clock_t cputime;
-  hash_t idx, offset, i, sample, num_sample;
-  
-#ifdef NBR_DATA
-  nbr_data_t nbr_man;
-  fmpz_mat_t nbr_fmpz, nbr_isom;
-#else
-  neighbor_manager_t nbr_man;
-  bool has_ended;
-  vector_t x;
-  Z64 p;
-#endif // NBR_DATA
-  
-  isometry_t s;
-  square_matrix_t nbr;
+  matrix_TYP *Q, *SV;
+  square_matrix_t red;
+  int norm, d, r;
 
-#define NUM_ISOMS 10
-#define ISOM_COST_SAMPLE 20
-  
-#ifdef NBR_DATA
-  fmpz_mat_init(nbr_isom, QF_RANK, QF_RANK);
-  fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
-#endif // NBR_DATA
-
-  isom_cost = 0;
-  if (red_cost != NULL)
-    *red_cost = 0;
-  idx = 0;
-  num_sample = (table->num_stored < ISOM_COST_SAMPLE) ? table->num_stored : ISOM_COST_SAMPLE;
-  for (sample = 0; sample < num_sample; sample++) {
-    offset = (sample * table->num_stored) / num_sample;
-#ifdef NBR_DATA
-    nbr_data_init(nbr_man, table->keys[offset], 3, 1);
-#else
-    // The neighbors are at 3, or at the first odd prime at which the lattice
-    // has an isotropic vector that nbr_process_init can start from.
-    p = 3;
-    while (!get_isotropic_vector(x, table->keys[offset], p))
-      p = n_nextprime(p, true);
-    isometry_init(s);
-    do {
-      nbr_process_init(nbr_man, table->keys[offset], p, idx, s);
-      idx++;
-      has_ended = nbr_process_has_ended(nbr_man);
-      if (has_ended)
-	nbr_process_clear(nbr_man);
-    } while (has_ended);
-    isometry_clear(s);
-#endif // NBR_DATA
-    for (i = 0; i <  NUM_ISOMS; i++) {
-#ifdef NBR_DATA
-      nbr_data_build_neighbor(nbr_fmpz, nbr_isom, nbr_man);
-      square_matrix_set_fmpz_mat(nbr, nbr_fmpz);
-#else
-      nbr_process_build_nb(nbr, nbr_man);
-#endif // NBR_DATA
-      isometry_init(s);
-      if (red_cost != NULL) {
-	cputime = clock();
-	greedy_checked(nbr, s);
-	(*red_cost) += (clock() - cputime);
-      }
-      cputime = clock();
-      is_isometric(s, table->keys[i % table->num_stored], nbr);
-      isom_cost += (clock() - cputime);
-      isometry_clear(s);
-#ifdef NBR_DATA
-      nbr_data_get_next_neighbor(nbr_man);
-      if (nbr_data_has_ended(nbr_man)) {
-	idx++;
-	nbr_data_clear(nbr_man);
-	nbr_data_init(nbr_man, table->keys[offset], 3, 1);
-      }
-#else
-      nbr_process_advance(nbr_man);
-      isometry_init(s);
-      while (nbr_process_has_ended(nbr_man)) {
-	nbr_process_clear(nbr_man);
-	nbr_process_init(nbr_man, table->keys[offset], p, idx, s);
-	idx++;
-      }
-      isometry_clear(s);
-#endif // NBR_DATA
-    }
-#ifdef NBR_DATA
-    nbr_data_clear(nbr_man);
-#else
-    nbr_process_clear(nbr_man);
-#endif // NBR_DATA
+  square_matrix_set(red, q);
+  if (square_matrix_is_far_from_reduced(q) && !greedy_reduce_try(red))
+    square_matrix_reduce(red);
+  Q = matrix_TYP_init_set_square_matrix(red);
+  for (norm = 2; norm <= 2*CALIB_MAX_THETA_PREC; norm += 2) {
+    SV = short_vectors(Q, norm, norm, 0, 1, &(num_short[norm/2 - 1]));
+    free_mat(SV);
   }
-  isom_cost /= (NUM_ISOMS * num_sample);
-  if (red_cost != NULL)
-    (*red_cost) /= (NUM_ISOMS * num_sample);
-
-  return isom_cost;
-}
-
-/* get_total_cost returns the average time spent when looking up an isometry class.
-   This is done by computing the time spent for computing the theta series,
-   using the collision counts and the sizes of automorphism groups (probs) to estimate the average number
-   of isometry tests on every call, and computing the weighted average based on the given timing
-   of a single isometry test. We also input the time of checking an isometry with reduction.
-   Given the timings, we decide whether to reduce when performing isometry testing (returned in red_on_isom),
-   and output the total cost accordingly. */
-double get_total_cost(const hash_table_t table, W32 theta_prec, double isom_cost, double red_isom_cost, fmpq_t* wt_cnts,
-		      W32* counts, hash_t* vals, bool* red_on_isom, const fmpq_t* probs)
-{
-  hash_t i, offset, idx;
-  double theta_cost, total_cost;
-  clock_t cputime;
-  
-  for (i = 0; i < 2*table->capacity; i++) {
-    fmpq_zero(wt_cnts[i]);
-    counts[i] = 0;
-  }
-  
-  theta_cost = 0;
-  for (offset = 0; offset < table->num_stored; offset++) {
-    cputime = clock();
-    vals[offset] = hash_form(table->keys[offset], theta_prec);
-    theta_cost += (clock() - cputime);
-    idx = vals[offset] & table->mask;
-    fmpq_add(wt_cnts[idx], wt_cnts[idx], probs[offset]);
-    counts[vals[offset] & table->mask]++;
-  }
-  theta_cost /= table->num_stored;
-    
-  total_cost = 0;
-  for (i = 0; i < 2 * table->capacity; i++) {
-    total_cost += counts[i] * fmpq_get_d(wt_cnts[i]);
-  }
-  total_cost -= 1;
-#ifdef DEBUG_LEVEL_FULL
-  printf("Expecting average number of %f calls to is_isometric.\n", total_cost);
-#endif // DEBUG_LEVEL_FULL
-
-  *red_on_isom = true;
-
-  // !! TODO - for large p this seems necessary to prevent overflow
-  // check also if changing to 64-bit helps
-  /*
-  for (offset = 0; offset < table->num_stored; offset++)
-    *red_on_isom &= (counts[vals[offset] & table->mask] == 1);
-
-  *red_on_isom = !(*red_on_isom);
-  */
-
-  if (*red_on_isom)
-    total_cost *= red_isom_cost;
-  else
-    total_cost *= isom_cost;
-  
-  total_cost += theta_cost;
-    
-  return total_cost;
+  d = 0;
+  for (r = 0; r < QF_RANK; r++)
+    if (red[r][r] > d)
+      d = red[r][r];
+  SV = short_vectors(Q, d, 1, 0, 1, num_diag);
+  free_mat(SV);
+  free_mat(Q);
+  return;
 }
 
 /*  recalibrate the hash table to use a different number of terms from the theta series, to optimize performance. */
-// This can be done better, by first computing the theta series and
-// only then going over them. Since this is not a critical path,
-// we postpone doing that.
-
-// table is not const, since we're using it and clearing it in the end
 void hash_table_recalibrate(hash_table_t new_table, const hash_table_t table)
 {
-  hash_t offset, i;
-  W32 theta_prec;
-  double greedy_cost, red_isom_cost, isom_cost;
-  double total_cost;
-  double old_cost;
+  hash_t offset, i, n;
+  W32 theta_prec, k;
+  int* num_short;
+  int num_diag;
+  double vecs, isom_cost, coll, cost, best_cost;
   fmpq_t* wt_cnts;
   fmpq_t mass;
 
+  n = table->num_stored;
   fmpq_init(mass);
   fmpq_zero(mass);
 
@@ -299,40 +172,56 @@ void hash_table_recalibrate(hash_table_t new_table, const hash_table_t table)
     fmpq_init(wt_cnts[i]);
   }
 
-  for (offset = 0; offset < table->num_stored; offset++) {
+  for (offset = 0; offset < n; offset++) {
     fmpq_add(mass, mass, table->probs[offset]);
   }
 
-  for (offset = 0; offset < table->num_stored; offset++) {
+  for (offset = 0; offset < n; offset++) {
     fmpq_div(new_table->probs[offset], table->probs[offset], mass);
   }
-  
-  // the cost of checking isometries with random neighbors, reducing them first. get_total_cost always
-  // reduces them (red_on_isom), so the cost without reduction is not used and is not measured.
-  red_isom_cost = get_isom_cost(table, &greedy_cost);
-  isom_cost = red_isom_cost + greedy_cost;
 
-#ifdef DEBUG_LEVEL_FULL
-  printf("Expected cost of reduced isometries is %f\n", red_isom_cost + greedy_cost);
-#endif // DEBUG_LEVEL_FULL
-  
-  theta_prec = 0;
-
-  total_cost = (table->num_stored - 1) * (red_isom_cost + greedy_cost);
-  old_cost = total_cost + 1;
-
-  // finding the minimum by brute force
-  while (total_cost < old_cost) {
-    theta_prec++;
-    old_cost = total_cost;
-    total_cost = get_total_cost(table, theta_prec, isom_cost, red_isom_cost + greedy_cost, wt_cnts,
-				new_table->counts, new_table->vals, &(new_table->red_on_isom), new_table->probs);
+  // the theta series of each class to CALIB_MAX_THETA_PREC terms; the hash with k terms is that of the
+  // first k of them
+  num_short = (int*)malloc((n > 0 ? n : 1) * CALIB_MAX_THETA_PREC * sizeof(int));
+  isom_cost = 0;
+  for (offset = 0; offset < n; offset++) {
+    calib_counts(num_short + offset * CALIB_MAX_THETA_PREC, &num_diag, table->keys[offset]);
+    isom_cost += num_diag;
   }
-  // we are now passed the peak, have to go back one
-  theta_prec--;
+  if (n > 0)
+    isom_cost /= n;
+  isom_cost = CALIB_ISOM_FACTOR * pow(isom_cost, CALIB_ISOM_EXP);
+
+  theta_prec = 0;
+  best_cost = 0;
+  vecs = 0;
+  for (k = 0; k <= CALIB_MAX_THETA_PREC; k++) {
+    // the expected number of isometry tests of a lookup, from the collisions of the hashes weighted by
+    // the masses of the classes
+    for (i = 0; i < 2*table->capacity; i++) {
+      fmpq_zero(wt_cnts[i]);
+      new_table->counts[i] = 0;
+    }
+    for (offset = 0; offset < n; offset++) {
+      hash_t idx = hash_vec(num_short + offset * CALIB_MAX_THETA_PREC, k) & table->mask;
+      fmpq_add(wt_cnts[idx], wt_cnts[idx], new_table->probs[offset]);
+      new_table->counts[idx]++;
+      if (k > 0)
+	vecs += num_short[offset * CALIB_MAX_THETA_PREC + k - 1];
+    }
+    coll = 0;
+    for (i = 0; i < 2*table->capacity; i++)
+      coll += new_table->counts[i] * fmpq_get_d(wt_cnts[i]);
+    coll -= 1;
+    cost = ((n > 0) ? vecs / n : 0) + CALIB_PREC_COST * k + coll * isom_cost;
+    if ((k == 0) || (cost < best_cost)) {
+      best_cost = cost;
+      theta_prec = k;
+    }
+  }
 
 #ifdef DEBUG_LEVEL_FULL
-  printf("Recalibrated with theta_prec = %u and red_on_isom = %d \n", theta_prec, new_table->red_on_isom);
+  printf("Recalibrated with theta_prec = %u\n", theta_prec);
 #endif // DEBUG_LEVEL_FULL
   
   new_table->theta_prec = theta_prec;
@@ -343,10 +232,14 @@ void hash_table_recalibrate(hash_table_t new_table, const hash_table_t table)
   }
   
   // adding all keys
-  for (offset = 0; offset < table->num_stored; offset++)
+  for (offset = 0; offset < n; offset++)
     hash_table_add(new_table, table->keys[offset]);
 
+  for (i = 0; i < 2 * table->capacity; i++)
+    fmpq_clear(wt_cnts[i]);
   free(wt_cnts);
+  fmpq_clear(mass);
+  free(num_short);
   return;
 }
 
