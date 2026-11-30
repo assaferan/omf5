@@ -42,6 +42,7 @@ void emb_init(emb_t E, const fmpq_mat_t A, const fmpz_poly_t f, const fmpq* c, s
   E->has_row = (bool*)calloc((nq > 0) ? nq : 1, sizeof(bool));
   E->separated = false;
   E->prec = 0;
+  E->digits = 0;
   E->alpha = _arb_vec_init(d);
   E->lam = _arb_vec_init((nq > 0) ? nq * d : 1);
 }
@@ -105,6 +106,7 @@ void emb_compute(emb_t E, slong digits)
   prec = bits + 128;
   max_prec = 16 * prec;
   E->separated = false;
+  E->digits = digits;
   ord = (slong*)malloc(d * sizeof(slong));
   acb_init(sy);
   acb_init(z);
@@ -607,7 +609,8 @@ static int emb_is_zero(arb_srcptr v, slong d, slong prec)
   return res;
 }
 
-aut_type emb_lpoly_type(emb_t E, slong n1, slong n2, slong p, int a, int b, bool* proven)
+// emb_lpoly_type at the current balls: U if they do not decide the Saito-Kurokawa test
+static aut_type emb_lpoly_type_at(emb_t E, slong n1, slong n2, slong p, int a, int b, bool* proven)
 {
   slong d = E->d, k, prec = E->prec, tries, f_i;
   arb_ptr disc, v;
@@ -648,12 +651,20 @@ aut_type emb_lpoly_type(emb_t E, slong n1, slong n2, slong p, int a, int b, bool
       arb_sub(v + k, t, disc + k, prec);
     }
     z = emb_is_zero(v, d, prec);
-    if (z < 0) {
-      fprintf(stderr, "Error: -embeddings: the balls do not decide the type of a form at p = %ld; more digits are needed\n", (long)p);
-      exit(EXIT_FAILURE);
-    }
+    if (z < 0)
+      res = U;
     if (z == 1)
       res = P;
+  }
+
+  if (res == U) {
+    _arb_vec_clear(disc, d);
+    _arb_vec_clear(v, d);
+    arb_clear(t);
+    arb_clear(x);
+    arb_clear(pa);
+    fmpz_clear(X);
+    return U;
   }
 
   // Yoshida: disc is a square in K. It is not if it is negative at some embedding, or if it is not a square
@@ -742,6 +753,33 @@ aut_type emb_lpoly_type(emb_t E, slong n1, slong n2, slong p, int a, int b, bool
   arb_clear(pa);
   fmpz_clear(X);
   return res;
+}
+
+// The balls decide the Saito-Kurokawa test at a high enough precision: v = (Tp - x)^2 - disc is an
+// algebraic integer, nonzero at every embedding if it is not 0, and of balls whose radii go to 0 if it is.
+aut_type emb_lpoly_type(emb_t E, slong n1, slong n2, slong p, int a, int b, slong digits, bool* proven)
+{
+  aut_type res;
+  int tries;
+
+  // the balls may have more digits already, from the type at an earlier prime
+  if (digits < E->digits)
+    digits = E->digits;
+  for (tries = 0; ; tries++) {
+    res = emb_lpoly_type_at(E, n1, n2, p, a, b, proven);
+    if (res != U)
+      return res;
+    if (tries == EMB_TYPE_DOUBLINGS)
+      break;
+    digits *= 2;
+    fprintf(stderr, "-embeddings: the balls do not decide the type of a form of degree %ld at p = %ld; computing them to %ld digits\n",
+	    (long)E->d, (long)p, (long)digits);
+    emb_compute(E, digits);
+    if (!E->separated)
+      break;
+  }
+  fprintf(stderr, "Error: -embeddings: the balls do not decide the type of a form at p = %ld\n", (long)p);
+  exit(EXIT_FAILURE);
 }
 
 #endif // OMF5_HAS_EMBEDDINGS
