@@ -8,6 +8,7 @@
 #include "arith.h"
 #include "aut_grp.h"
 #include "eigenvalues.h"
+#include "embeddings.h"
 #include "genus.h"
 #include "hecke.h"
 #include "io.h"
@@ -2696,4 +2697,114 @@ STATUS test_tq_table()
   ret |= test_transport_of(Q42, 5, 13);
 
   return ret;
+}
+
+// -embeddings: the orbit of K = Q(sqrt 5), A = [[0, 1], [5, 0]] acting on rows, c = (1, 0), whose right
+// eigenvectors are (1, alpha) for alpha = -sqrt 5 < sqrt 5; with s = c (I + A) = (1, 1) the eigenvalue is
+// 1 + alpha, of characteristic polynomial x^2 - 2x - 4, and with s = c (3 A) it is 3 alpha, of x^2 - 45. A
+// shift by 2 with the sign -1 gives -(3 alpha + 2), of x^2 + 4x - 41. The discriminant of the L-polynomial
+// at p = 2 for a = 1 of T_p = 1 + alpha, T_{p^2} = 3 alpha is not real-square at the first embedding, so G.
+STATUS test_embeddings()
+{
+#ifdef OMF5_HAS_EMBEDDINGS
+  emb_t E;
+  fmpq_mat_t A;
+  fmpz_poly_t f;
+  fmpz_poly_struct cp[3];
+  fmpq_poly_struct mu[3];
+  fmpq c[2], s[2];
+  fmpz_t two;
+  arb_t x;
+  slong n, k;
+  bool ok = true, proven = true;
+  slong want[3][3] = {{-4, -2, 1}, {-45, 0, 1}, {-41, 4, 1}};
+
+  fmpq_mat_init(A, 2, 2);
+  fmpq_set_si(fmpq_mat_entry(A, 0, 1), 1, 1);
+  fmpq_set_si(fmpq_mat_entry(A, 1, 0), 5, 1);
+  fmpz_poly_init(f);
+  fmpz_poly_set_coeff_si(f, 0, -5);
+  fmpz_poly_set_coeff_si(f, 2, 1);
+  for (k = 0; k < 2; k++) {
+    fmpq_init(c + k);
+    fmpq_init(s + k);
+  }
+  fmpq_one(c + 0);
+  emb_init(E, A, f, c, 3);
+  fmpq_one(s + 0);
+  fmpq_one(s + 1);
+  emb_set_row(E, 0, s);
+  fmpq_zero(s + 0);
+  fmpq_set_si(s + 1, 3, 1);
+  emb_set_row(E, 1, s);
+  emb_set_row(E, 2, s);
+  fmpz_init_set_ui(two, 2);
+  emb_shift_row(E, 2, two, -1);
+  emb_compute(E, 30);
+  ok = ok && E->separated;
+  arb_init(x);
+  for (k = 0; ok && (k < 2); k++) {
+    // 1 + alpha_k, alpha_0 = -sqrt 5
+    arb_sqrt_ui(x, 5, E->prec);
+    if (k == 0)
+      arb_neg(x, x);
+    ok = ok && arb_overlaps(E->alpha + k, x);
+    arb_add_ui(x, x, 1, E->prec);
+    ok = ok && arb_overlaps(E->lam + k, x);
+  }
+  for (n = 0; n < 3; n++) {
+    fmpz_poly_init(cp + n);
+    fmpq_poly_init(mu + n);
+  }
+  if (ok) {
+    emb_charpolys(cp, E);
+    for (n = 0; n < 3; n++)
+      for (k = 0; k < 3; k++)
+	ok = ok && (fmpz_poly_get_coeff_si(cp + n, k) == want[n][k]);
+    emb_exact(mu, E);
+    // mu = 1 + x, 3x, -3x - 2
+    ok = ok && (fmpq_poly_length(mu + 0) == 2) && fmpz_equal_si(mu[0].coeffs, 1) && fmpz_equal_si(mu[0].coeffs + 1, 1) &&
+      fmpz_is_one(mu[0].den);
+    ok = ok && (fmpq_poly_length(mu + 2) == 2) && fmpz_equal_si(mu[2].coeffs, -2) && fmpz_equal_si(mu[2].coeffs + 1, -3);
+    ok = ok && (emb_lpoly_type(E, 0, 1, 2, 1, 0, &proven) == G) && proven;
+  }
+  if (ok) {
+    // an orbit which is not separated: A = [[0, 1], [N, 0]] with N = 3 * 2^61 and s = c A, so that the
+    // eigenvalue is alpha, of x^2 - N; the bound on |alpha| must be at least sqrt N, not 1
+    emb_t E2;
+    fmpz_t N;
+    fmpz_init_set_ui(N, 3);
+    fmpz_mul_2exp(N, N, 61);
+    fmpz_set(fmpq_mat_entry_num(A, 1, 0), N);
+    fmpz_neg(N, N);
+    fmpz_poly_set_coeff_fmpz(f, 0, N);
+    emb_init(E2, A, f, c, 1);
+    fmpq_zero(s + 0);
+    fmpq_one(s + 1);
+    emb_set_row(E2, 0, s);
+    E2->separated = false;
+    emb_charpolys(cp, E2);
+    ok = fmpz_poly_equal(cp, f);
+    emb_clear(E2);
+    fmpz_clear(N);
+  }
+  if (!ok)
+    fprintf(stderr, "test_embeddings failed\n");
+  for (n = 0; n < 3; n++) {
+    fmpz_poly_clear(cp + n);
+    fmpq_poly_clear(mu + n);
+  }
+  arb_clear(x);
+  fmpz_clear(two);
+  emb_clear(E);
+  for (k = 0; k < 2; k++) {
+    fmpq_clear(c + k);
+    fmpq_clear(s + k);
+  }
+  fmpz_poly_clear(f);
+  fmpq_mat_clear(A);
+  return ok ? SUCCESS : FAIL;
+#else
+  return SUCCESS;
+#endif
 }

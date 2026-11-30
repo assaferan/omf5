@@ -34,6 +34,7 @@ STATUS test_69();
 STATUS test_weight();
 
 STATUS test_tq_table();
+STATUS test_embeddings();
 STATUS test_greedy_overflow();
 STATUS test_hecke_bad_primes();
 STATUS test_hecke_square_bad_primes();

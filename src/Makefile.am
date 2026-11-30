@@ -50,6 +50,7 @@ SOURCES = arith.c
 SOURCES += aut_grp.c
 SOURCES += decomposition.c
 SOURCES += eigenvalues.c
+SOURCES += embeddings.c
 SOURCES += fmpq_poly.c
 SOURCES += fq_nmod_mat.c
 SOURCES += fq_nmod_mpoly.c

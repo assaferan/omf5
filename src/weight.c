@@ -2702,7 +2702,32 @@ int print_hecke_matrices_weight(const genus_t genus, int a, int b, int p, int k)
 #include "arith.h"
 #include "decomposition.h"
 #include "eigenvalues.h"
+#include "embeddings.h"
+#include "fmpq_poly.h"
 #include "hecke.h"
+
+// -embeddings=digits,bound: 0 digits without the flag (see weight_set_embeddings)
+static int weight_emb_digits = 0;
+static int weight_emb_bound = 0;
+// -combo=q1,...,qk: the operator T_{q1} + 2 T_{q2} + ... + k T_{qk}, of the eigenvalues as printed
+static int weight_combo_ps[WEIGHT_COMBO_MAX];
+static int weight_combo_num = 0;
+
+void weight_set_embeddings(int digits, int bound)
+{
+  weight_emb_digits = digits;
+  weight_emb_bound = bound;
+}
+
+void weight_set_combo(const int* ps, int num)
+{
+  int j;
+
+  assert(num <= WEIGHT_COMBO_MAX);
+  for (j = 0; j < num; j++)
+    weight_combo_ps[j] = ps[j];
+  weight_combo_num = num;
+}
 
 typedef struct
 {
@@ -2864,6 +2889,24 @@ typedef struct
   // at each prime: 1 when the eigenvalue was found by the evaluation, 2 when T is not a scalar on the space
   // of the old form, 0 when it is left to the matrices
   int st;
+#ifdef OMF5_HAS_EMBEDDINGS
+  // With -embeddings, for a form which is not old (and then u is NULL): the data of embeddings.h, Uemb the
+  // columns U of the inverse of the matrix of the bases of the forms which belong to its space, bvec the
+  // values at (x0, y0) of the polynomials of the basis at its pivot class (zero at the other classes), so
+  // that c = bvec U and s = bvec T U; emb_exact when its eigenvalues are printed exactly (its degree is at
+  // most the bound, or the embeddings were not separated), and then evals holds them; cp[n] the
+  // characteristic polynomials of its eigenvalues, and field_op the operator whose eigenvalue generates its
+  // field: T_p for the prime of index field_op >= 0 of the decomposition, or T_{p_1} + 2 T_{p_2} + ... over
+  // the first -field_op primes.
+  emb_struct* emb;
+  fmpq_mat_t Uemb;
+  fmpq* bvec;
+  bool emb_exact;
+  fmpz_poly_struct* cp;
+  slong field_op;
+  // whether the type is proven (a Yoshida type found by emb_lpoly_type is not)
+  bool type_proven;
+#endif
 } weight_eval_struct;
 
 // the point of index t of the evaluation: weight_eval_candidate for t >= 0, weight_eval_check_point(-t) else
@@ -3078,7 +3121,430 @@ static void weight_eval_clear(weight_eval_struct* E, const nf_t nf)
     free(E->pcls);
     free(E->pid);
   }
+#ifdef OMF5_HAS_EMBEDDINGS
+  if (E->emb != NULL) {
+    if (E->cp != NULL) {
+      for (m = 0; m < E->emb->nq; m++)
+	fmpz_poly_clear(E->cp + m);
+      free(E->cp);
+    }
+    emb_clear(E->emb);
+    free(E->emb);
+    fmpq_mat_clear(E->Uemb);
+    _fmpq_vec_clear(E->bvec, E->dim);
+  }
+#endif
 }
+
+#ifdef OMF5_HAS_EMBEDDINGS
+// For -embeddings: the data of the forms of the conductor index c which are not old (see weight_eval_struct),
+// with nq operators. Their pivots are chosen as for the right eigenvectors: a class at which c is not zero,
+// one chosen already if there is one, with the most automorphisms. Their operator is the one which
+// hecke_eigenforms took, the first of the decomposition whose characteristic polynomial on the space is
+// irreducible, or the combination T_{p_1} + 2 T_{p_2} + ... of them, among the first np primes of D, those
+// it had when hecke_eigenforms ran (later conductors may add primes). The old forms are left as they are.
+static void weight_emb_init(weight_eval_struct* Ev, const eigenvalues_t evs, const decomposition_t D, slong c,
+			    slong np, const weight_space_t S, const weight_bpoly_struct* P, const fmpq* bphi, bool* chosen,
+			    const slong* aut_order, slong h, slong nq)
+{
+  slong i, j, jj, k, l, m, r, row, dim, d, best;
+  slong* row_off;
+  fmpq_mat_t PM, X, TW, comb, term;
+  fmpq_poly_t f;
+  fmpz_poly_t fz;
+  fmpz_t den;
+  fmpq *cv, *cbest;
+  fmpq_t t;
+  bool any_new, best_chosen;
+
+  dim = S->dims[c];
+  for (i = 0; i < evs->num; i++) {
+    Ev[i].emb = NULL;
+    Ev[i].bvec = NULL;
+    Ev[i].cp = NULL;
+    Ev[i].emb_exact = false;
+    Ev[i].field_op = 0;
+  }
+  any_new = false;
+  for (i = 0; i < evs->num; i++)
+    any_new = any_new || !evs->is_old[i];
+  if ((dim == 0) || !any_new)
+    return;
+  assert(D->num[c] == evs->num);
+
+  // the matrix of the bases of all the forms, and its inverse
+  row_off = (slong*)malloc(evs->num * sizeof(slong));
+  fmpq_mat_init(PM, dim, dim);
+  row = 0;
+  for (i = 0; i < evs->num; i++) {
+    row_off[i] = row;
+    for (r = 0; r < fmpq_mat_nrows(D->bases[c][i]); r++)
+      for (l = 0; l < dim; l++)
+	fmpq_set(fmpq_mat_entry(PM, row + r, l), fmpq_mat_entry(D->bases[c][i], r, l));
+    row += fmpq_mat_nrows(D->bases[c][i]);
+  }
+  assert(row == dim);
+  fmpq_mat_init(X, dim, dim);
+  if (!fmpq_mat_inv(X, PM)) {
+    fprintf(stderr, "Error: -embeddings: the bases of the forms of the conductor index %ld are not a basis of the space\n", (long)c);
+    exit(EXIT_FAILURE);
+  }
+  fmpq_mat_clear(PM);
+
+  fmpq_poly_init(f);
+  fmpz_poly_init(fz);
+  fmpz_init(den);
+  fmpq_init(t);
+  for (i = 0; i < evs->num; i++) {
+    weight_eval_struct* E = &(Ev[i]);
+    const fmpq_mat_struct* B = D->bases[c][i];
+    if (evs->is_old[i])
+      continue;
+    d = fmpq_mat_nrows(B);
+    fmpq_mat_init(E->Uemb, dim, d);
+    for (r = 0; r < dim; r++)
+      for (l = 0; l < d; l++)
+	fmpq_set(fmpq_mat_entry(E->Uemb, r, l), fmpq_mat_entry(X, r, row_off[i] + l));
+    // the operator: the first one whose characteristic polynomial is irreducible, or the combination
+    fmpq_mat_init(TW, d, d);
+    for (k = 0; k < np; k++) {
+      restrict_mat(TW, D->hecke[k][c], B);
+      hecke_charpoly(f, TW);
+      if (fmpq_poly_is_irreducible(f))
+	break;
+    }
+    E->field_op = k;
+    if (k == np) {
+      E->field_op = -np;
+      fmpq_mat_init(comb, dim, dim);
+      fmpq_mat_init(term, dim, dim);
+      fmpz_t coeff;
+      fmpz_init(coeff);
+      for (k = 0; k < np; k++) {
+	fmpz_set_si(coeff, k + 1);
+	fmpq_mat_scalar_mul_fmpz(term, D->hecke[k][c], coeff);
+	fmpq_mat_add(comb, comb, term);
+      }
+      fmpz_clear(coeff);
+      restrict_mat(TW, comb, B);
+      hecke_charpoly(f, TW);
+      fmpq_mat_clear(comb);
+      fmpq_mat_clear(term);
+    }
+    if (!fmpq_poly_equal(f, evs->nfs[i]->pol)) {
+      fprintf(stderr, "Error: -embeddings: the operator of a form of the conductor index %ld is not the one of its field\n", (long)c);
+      exit(EXIT_FAILURE);
+    }
+    fmpq_poly_get_numerator(fz, f);
+    fmpq_poly_get_denominator(den, f);
+    assert(fmpz_is_one(den));
+
+    // the pivot, and c there
+    cv = _fmpq_vec_init(d);
+    cbest = _fmpq_vec_init(d);
+    best = -1;
+    best_chosen = false;
+    for (jj = 0; jj < h; jj++) {
+      slong off = S->offsets[c][jj];
+      bool nonzero = false;
+      for (l = 0; l < d; l++) {
+	fmpq_zero(cv + l);
+	for (m = 0; m < P[jj].rows; m++) {
+	  if (fmpq_is_zero(bphi + off + m))
+	    continue;
+	  fmpq_mul(t, bphi + off + m, fmpq_mat_entry(E->Uemb, off + m, l));
+	  fmpq_add(cv + l, cv + l, t);
+	}
+	nonzero = nonzero || !fmpq_is_zero(cv + l);
+      }
+      if (!nonzero)
+	continue;
+      if ((best < 0) || (chosen[jj] && !best_chosen) ||
+	  ((chosen[jj] == best_chosen) && (aut_order[jj] > aut_order[best]))) {
+	best = jj;
+	best_chosen = chosen[jj];
+	for (l = 0; l < d; l++)
+	  fmpq_set(cbest + l, cv + l);
+      }
+    }
+    E->bvec = _fmpq_vec_init(dim);
+    if (best >= 0) {
+      for (m = 0; m < P[best].rows; m++)
+	fmpq_set(E->bvec + S->offsets[c][best] + m, bphi + S->offsets[c][best] + m);
+      E->ok = true;
+      E->pivot = best;
+      chosen[best] = true;
+    }
+    else {
+      // The form vanishes at (x0, y0) at every class, so it has no evaluation, and its rows come from the
+      // matrices, as for the right eigenvectors without -embeddings: b is the unit vector at a row of U which
+      // is not zero, so that c = b U is not zero.
+      for (m = 0; m < dim; m++) {
+	bool nonzero = false;
+	for (l = 0; l < d; l++)
+	  nonzero = nonzero || !fmpq_is_zero(fmpq_mat_entry(E->Uemb, m, l));
+	if (nonzero)
+	  break;
+      }
+      assert(m < dim);
+      fmpq_one(E->bvec + m);
+      for (l = 0; l < d; l++)
+	fmpq_set(cbest + l, fmpq_mat_entry(E->Uemb, m, l));
+      E->ok = false;
+      E->pivot = -1;
+    }
+    E->emb = (emb_struct*)malloc(sizeof(emb_struct));
+    emb_init(E->emb, TW, fz, cbest, nq);
+    _fmpq_vec_clear(cv, d);
+    _fmpq_vec_clear(cbest, d);
+    fmpq_mat_clear(TW);
+  }
+  (void)j;
+  fmpq_clear(t);
+  fmpz_clear(den);
+  fmpz_poly_clear(fz);
+  fmpq_poly_clear(f);
+  fmpq_mat_clear(X);
+  free(row_off);
+}
+
+// s = bvec T U for the form (T on the whole space of its conductor, which includes p^a)
+static void weight_emb_row_from_matrix(fmpq* s, const weight_eval_struct* E, const fmpq_mat_t T)
+{
+  slong dim = E->dim, d = E->emb->d, j, m;
+  fmpq* bT;
+  fmpq_t t;
+
+  fmpq_init(t);
+  bT = _fmpq_vec_init(dim);
+  for (m = 0; m < dim; m++) {
+    if (fmpq_is_zero(E->bvec + m))
+      continue;
+    for (j = 0; j < dim; j++) {
+      if (fmpq_is_zero(fmpq_mat_entry(T, m, j)))
+	continue;
+      fmpq_mul(t, E->bvec + m, fmpq_mat_entry(T, m, j));
+      fmpq_add(bT + j, bT + j, t);
+    }
+  }
+  for (j = 0; j < d; j++) {
+    fmpq_zero(s + j);
+    for (m = 0; m < dim; m++) {
+      if (fmpq_is_zero(bT + m) || fmpq_is_zero(fmpq_mat_entry(E->Uemb, m, j)))
+	continue;
+      fmpq_mul(t, bT + m, fmpq_mat_entry(E->Uemb, m, j));
+      fmpq_add(s + j, s + j, t);
+    }
+  }
+  _fmpq_vec_clear(bT, dim);
+  fmpq_clear(t);
+}
+
+// s = pa r U, r the row of weight_eval_pairing at the pivot of the form
+static void weight_emb_row_from_eval(fmpq* s, const weight_eval_struct* E, const fmpq* r, const fmpz_t pa)
+{
+  slong d = E->emb->d, j, m;
+  fmpq_t t;
+
+  fmpq_init(t);
+  for (j = 0; j < d; j++) {
+    fmpq_zero(s + j);
+    for (m = 0; m < E->dim; m++) {
+      if (fmpq_is_zero(r + m) || fmpq_is_zero(fmpq_mat_entry(E->Uemb, m, j)))
+	continue;
+      fmpq_mul(t, r + m, fmpq_mat_entry(E->Uemb, m, j));
+      fmpq_add(s + j, s + j, t);
+    }
+    fmpq_mul_fmpz(s + j, s + j, pa);
+  }
+  fmpq_clear(t);
+}
+
+// the characteristic polynomial over Q of an element of a number field, of its matrix of multiplication
+static void weight_nf_charpoly(fmpz_poly_t cp, const nf_elem_t x, const nf_t nf)
+{
+  slong d = fmpq_poly_degree(nf->pol), j, k;
+  fmpq_poly_t g, h;
+  fmpq_mat_t M;
+  fmpq_poly_t f;
+  fmpq_t t;
+  fmpz_t den;
+
+  fmpq_poly_init(g);
+  fmpq_poly_init(h);
+  fmpq_poly_init(f);
+  fmpq_init(t);
+  fmpz_init(den);
+  fmpq_mat_init(M, d, d);
+  nf_elem_get_fmpq_poly(g, x, nf);
+  for (j = 0; j < d; j++) {
+    // the row of x a^j
+    fmpq_poly_zero(h);
+    fmpq_poly_set_coeff_si(h, j, 1);
+    fmpq_poly_mul(h, h, g);
+    fmpq_poly_rem(h, h, nf->pol);
+    for (k = 0; k < d; k++) {
+      fmpq_poly_get_coeff_fmpq(t, h, k);
+      fmpq_set(fmpq_mat_entry(M, j, k), t);
+    }
+  }
+  hecke_charpoly(f, M);
+  fmpq_poly_get_numerator(cp, f);
+  fmpq_poly_get_denominator(den, f);
+  assert(fmpz_is_one(den));
+  fmpq_mat_clear(M);
+  fmpq_poly_clear(g);
+  fmpq_poly_clear(h);
+  fmpq_poly_clear(f);
+  fmpq_clear(t);
+  fmpz_clear(den);
+}
+
+static void weight_print_fmpz_poly_list(const fmpz_poly_t f)
+{
+  slong j;
+
+  printf("[");
+  for (j = 0; j <= fmpz_poly_degree(f); j++) {
+    fmpz_print(f->coeffs + j);
+    printf(",");
+  }
+  printf("]");
+}
+
+// The entries of a form with -embeddings, after its field_poly: 'exact' (True when lambda_p and
+// lambda_p_square are exact, as without the flag), 'field_operator' (the operator whose eigenvalue
+// generates the field: T_p, or the combination T_{p_1} + 2 T_{p_2} + ..., or 'old' for an old form, whose
+// field comes from the decomposition as without the flag), 'separated', and 'field_embeddings', the balls of
+// the generator at the real embeddings in ascending order, in which order the balls of lambda_p and
+// lambda_p_square are given when not exact; then 'charpoly_p' and 'charpoly_p_square', the characteristic
+// polynomials of the eigenvalues over Q as their lists of coefficients from the constant one, and
+// 'trace_p_squared', the trace of lambda_p^2. An entry of an old form is 'NULL' where its eigenvalue is.
+static void weight_emb_print_form(const weight_eval_struct* E, const eigenvalues_t evs, slong i, const int* D_primes,
+				  const nf_elem_t* ev, const bool* has, int num_ps, int num_ps2,
+				  int xnum_ps, const slong* combo_idx, slong nq)
+{
+  slong n, k, j, d = fmpq_poly_degree(evs->nfs[i]->pol);
+  bool exact = (E->emb == NULL) || E->emb_exact;
+  fmpz_poly_t cp;
+  fmpz_t t, u;
+  char* str;
+  int pass;
+
+  printf("'aut_rep_proven' : %s, 'exact' : %s, 'field_operator' : '", E->type_proven ? "True" : "False",
+	 exact ? "True" : "False");
+  if (E->emb == NULL)
+    printf("old");
+  else if (E->field_op >= 0)
+    printf("T_%d", D_primes[E->field_op]);
+  else
+    for (j = 0; j < -E->field_op; j++)
+      if (j == 0)
+	printf("T_%d", D_primes[j]);
+      else
+	printf(" + %ld T_%d", (long)(j + 1), D_primes[j]);
+  printf("', 'separated' : %s, 'field_embeddings' : [", (E->emb == NULL) ? "None" : E->emb->separated ? "True" : "False");
+  if (!exact)
+    for (k = 0; k < d; k++) {
+      str = arb_get_str(E->emb->alpha + k, weight_emb_digits, 0);
+      printf("'%s',", str);
+      flint_free(str);
+    }
+  printf("], ");
+  fmpz_poly_init(cp);
+  fmpz_init(t);
+  fmpz_init(u);
+  for (pass = 0; pass < 2; pass++) {
+    printf(pass == 0 ? "'lambda_p' : [" : "'charpoly_p' : [");
+    for (n = 0; n < num_ps + num_ps2; n++) {
+      k = (n < num_ps) ? n : xnum_ps + (n - num_ps);
+      if (n == num_ps)
+	printf(pass == 0 ? "], 'lambda_p_square' : [" : "], 'charpoly_p_square' : [");
+      if (!has[k]) {
+	printf("'NULL',");
+	continue;
+      }
+      if (pass == 0) {
+	if (exact) {
+	  printf("'");
+	  nf_elem_print_pretty(ev[k], evs->nfs[i], "a");
+	  printf("',");
+	}
+	else {
+	  printf("[");
+	  for (j = 0; j < d; j++) {
+	    str = arb_get_str(E->emb->lam + k * d + j, weight_emb_digits, 0);
+	    printf("'%s',", str);
+	    flint_free(str);
+	  }
+	  printf("],");
+	}
+      }
+      else {
+	if (E->emb != NULL)
+	  fmpz_poly_set(cp, E->cp + k);
+	else
+	  weight_nf_charpoly(cp, ev[k], evs->nfs[i]);
+	weight_print_fmpz_poly_list(cp);
+	printf(",");
+      }
+    }
+    if (num_ps2 == 0)
+      printf(pass == 0 ? "], 'lambda_p_square' : [" : "], 'charpoly_p_square' : [");
+    printf("], ");
+  }
+  // the trace of lambda_p^2 is e1^2 - 2 e2, for the characteristic polynomial x^d - e1 x^(d-1) + e2 x^(d-2) ...
+  printf("'trace_p_squared' : [");
+  for (n = 0; n < num_ps; n++) {
+    if (!has[n]) {
+      printf("'NULL',");
+      continue;
+    }
+    if (E->emb != NULL)
+      fmpz_poly_set(cp, E->cp + n);
+    else
+      weight_nf_charpoly(cp, ev[n], evs->nfs[i]);
+    fmpz_poly_get_coeff_fmpz(t, cp, d - 1);
+    fmpz_mul(t, t, t);
+    fmpz_zero(u);
+    if (d >= 2)
+      fmpz_poly_get_coeff_fmpz(u, cp, d - 2);
+    fmpz_submul_ui(t, u, 2);
+    fmpz_print(t);
+    printf(",");
+  }
+  printf("], ");
+  // -combo: T_{q1} + 2 T_{q2} + ...
+  if (weight_combo_num > 0) {
+    bool all = true;
+    printf("'charpoly_combo' : ");
+    for (j = 0; j < weight_combo_num; j++)
+      all = all && has[combo_idx[j]];
+    if (E->emb != NULL)
+      weight_print_fmpz_poly_list(E->cp + nq);
+    else if (!all)
+      printf("'NULL'");
+    else {
+      nf_elem_t x, y;
+      nf_elem_init(x, evs->nfs[i]);
+      nf_elem_init(y, evs->nfs[i]);
+      nf_elem_zero(x, evs->nfs[i]);
+      for (j = 0; j < weight_combo_num; j++) {
+	nf_elem_scalar_mul_si(y, ev[combo_idx[j]], j + 1, evs->nfs[i]);
+	nf_elem_add(x, x, y, evs->nfs[i]);
+      }
+      weight_nf_charpoly(cp, x, evs->nfs[i]);
+      weight_print_fmpz_poly_list(cp);
+      nf_elem_clear(x, evs->nfs[i]);
+      nf_elem_clear(y, evs->nfs[i]);
+    }
+    printf(", ");
+  }
+  fmpz_poly_clear(cp);
+  fmpz_clear(t);
+  fmpz_clear(u);
+}
+#endif // OMF5_HAS_EMBEDDINGS
 
 int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, int num_ps, const int* ps2,
 			     int num_ps2, bool set_types)
@@ -3103,12 +3569,21 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
   weight_bpoly_struct** bpoly;
   slong* aut_order;
   slong h, nb, len, jj, i2, kk, k2;
+  // -embeddings (only with FLINT 3, see weight_set_embeddings)
+  bool emb = (weight_emb_digits > 0);
+  int* D_primes;
+#ifdef OMF5_HAS_EMBEDDINGS
+  // the number of primes of D when the forms of each conductor were found
+  slong* emb_np = NULL;
+#endif
+  slong combo_idx[WEIGHT_COMBO_MAX];
+  slong nqe;
 
   // The primes at which the eigenvalues are computed: those of ps and ps2, which are printed, and, for
   // the types, the first primes not dividing the discriminant after those of ps2, until there are
   // LIFT_TYPE_MIN_PRIMES of them at which T_p and T_{p^2} are known. The eigenvalues at these extra
   // primes are not printed. As for the weight 0, which computes them in eigenvalues_set_lifts.
-  xps = (int*)malloc((num_ps + LIFT_TYPE_MIN_PRIMES) * sizeof(int));
+  xps = (int*)malloc((num_ps + LIFT_TYPE_MIN_PRIMES + WEIGHT_COMBO_MAX) * sizeof(int));
   xps2 = (int*)malloc((num_ps2 + LIFT_TYPE_MIN_PRIMES) * sizeof(int));
   for (n = 0; n < num_ps; n++)
     xps[n] = ps[n];
@@ -3137,7 +3612,17 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
     }
   }
 
+  // the primes of -combo, at which T_p is computed if it is not otherwise, and not printed
+  for (m = 0; m < weight_combo_num; m++) {
+    for (n = 0; (n < xnum_ps) && (xps[n] != weight_combo_ps[m]); n++);
+    if (n == xnum_ps)
+      xps[xnum_ps++] = weight_combo_ps[m];
+    combo_idx[m] = n;
+  }
+
   nq = xnum_ps + xnum_ps2;
+  // with -combo, the operator of the combination is the row nq of the data of -embeddings
+  nqe = nq + ((weight_combo_num > 0) ? 1 : 0);
   if (genus->genus_reps->num_stored == 0) {
     printf("{");
     for (c = 0; c < genus->num_conductors; c++)
@@ -3168,9 +3653,18 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
   D->source_data = &data;
   D->dims = S->dims;
   evs = (eigenvalues_t*)malloc(genus->num_conductors * sizeof(eigenvalues_t));
+#ifdef OMF5_HAS_EMBEDDINGS
+  emb_np = (slong*)malloc(genus->num_conductors * sizeof(slong));
+#endif
   for (c = 0; c < genus->num_conductors; c++) {
     decompose(D, genus, c);
+    // with -embeddings, the forms which are not old need only their fields
+    matrix_tools_skip_eigenvector = emb;
     hecke_eigenforms(evs[c], D, genus, c);
+    matrix_tools_skip_eigenvector = false;
+#ifdef OMF5_HAS_EMBEDDINGS
+    emb_np[c] = D->num_primes;
+#endif
     // the types are set below, from the eigenvalues
     for (i = 0; i < evs[c]->num; i++)
       if (evs[c]->lift_type[i] != O)
@@ -3236,8 +3730,15 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
     matrix_tools_quiet = true;
     for (c = 0; c < genus->num_conductors; c++) {
       fmpq* bphi;
-      decompose(D2, genus, c);
-      hecke_eigenforms(evs2[c], D2, genus, c);
+      // with -embeddings, the right eigenvectors come from the inverse of the matrix of the bases instead
+      if (!emb) {
+	decompose(D2, genus, c);
+	hecke_eigenforms(evs2[c], D2, genus, c);
+      }
+      else {
+	D2->num[c] = 0;
+	D2->bases[c] = NULL;
+      }
       bpoly[c] = (weight_bpoly_struct*)malloc(h * sizeof(weight_bpoly_struct));
       for (jj = 0; jj < h; jj++)
 	weight_bpoly_init(&(bpoly[c][jj]), S->H[c] + jj, W);
@@ -3258,14 +3759,25 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
       has_tr = (bool*)calloc((D->num_primes > 0 ? D->num_primes : 1), sizeof(bool));
       for (i = 0; i < evs[c]->num; i++) {
 	weight_eval_struct* E = &(ev_data[c][i]);
-	const nf_struct* nf = evs[c]->nfs[i];
-	slong match = -1;
-	nf_elem_t lam_l, lam_r;
 	E->ok = false;
 	E->u = NULL;
 	E->dim = S->dims[c];
 	E->m = 0;
-	nf_elem_init(E->phi, nf);
+	nf_elem_init(E->phi, evs[c]->nfs[i]);
+#ifdef OMF5_HAS_EMBEDDINGS
+	E->emb = NULL;
+	E->type_proven = true;
+#endif
+      }
+#ifdef OMF5_HAS_EMBEDDINGS
+      if (emb)
+	weight_emb_init(ev_data[c], evs[c], D, c, emb_np[c], S, bpoly[c], bphi, chosen, aut_order, h, nqe);
+#endif
+      for (i = 0; (i < evs[c]->num) && !emb; i++) {
+	weight_eval_struct* E = &(ev_data[c][i]);
+	const nf_struct* nf = evs[c]->nfs[i];
+	slong match = -1;
+	nf_elem_t lam_l, lam_r;
 	if (evs[c]->is_old[i])
 	  continue;
 	nf_elem_init(lam_l, nf);
@@ -3353,7 +3865,7 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
     for (c = 0; c < genus->num_conductors; c++)
       weight_old_eval_init(ev_data[c], evs[c], D, c, S, W, bpoly[c], chosen, aut_order, h);
     matrix_tools_quiet = false;
-    for (c = 0; c < genus->num_conductors; c++)
+    for (c = 0; (c < genus->num_conductors) && !emb; c++)
       eigenvalues_clear(evs2[c]);
     free(evs2);
     decomposition_clear(D2);
@@ -3503,6 +4015,16 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
 	      rrs[pt] = _fmpq_vec_init(dc);
 	      weight_eval_pairing(rrs[pt], bpoly[c], S, c, mom[pt], h, nb, len);
 	    }
+#ifdef OMF5_HAS_EMBEDDINGS
+	    if (E->emb != NULL) {
+	      fmpq* sr = _fmpq_vec_init(E->emb->d);
+	      weight_emb_row_from_eval(sr, E, rrs[pt], pa);
+	      emb_set_row(E->emb, n, sr);
+	      _fmpq_vec_clear(sr, E->emb->d);
+	      E->st = 1;
+	      continue;
+	    }
+#endif
 	    // lambda = pa <u, r> / phi
 	    nf_elem_init(tmp, nf);
 	    nf_elem_zero(evals[c][i * nq + n], nf);
@@ -3578,6 +4100,26 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
       // D->hecke[k] is an array of fmpq_mat_t, i.e. of one-element arrays of fmpq_mat_struct
       const fmpq_mat_struct* Tc = (Tp == NULL) ? ((!by_eval) ? &(D->hecke[k][c][0]) : NULL) : Tp + c;
       for (i = 0; i < evs[c]->num; i++) {
+#ifdef OMF5_HAS_EMBEDDINGS
+	weight_eval_struct* E = &(ev_data[c][i]);
+	if (E->emb != NULL) {
+	  if (!(by_eval && (E->st > 0))) {
+	    fmpq* sr = _fmpq_vec_init(E->emb->d);
+	    weight_emb_row_from_matrix(sr, E, Tc);
+	    emb_set_row(E->emb, n, sr);
+	    _fmpq_vec_clear(sr, E->emb->d);
+	  }
+	  has_ev[c][i * nq + n] = true;
+	  if ((n < xnum_ps) && once) {
+	    fmpz_t pa;
+	    fmpz_init_set_ui(pa, q);
+	    fmpz_pow_ui(pa, pa, a);
+	    emb_shift_row(E->emb, n, pa, (genus->conductors[c] % q == 0) ? -1 : 1);
+	    fmpz_clear(pa);
+	  }
+	  continue;
+	}
+#endif
 	if (by_eval && (ev_data[c][i].st > 0))
 	  has_ev[c][i * nq + n] = (ev_data[c][i].st == 1);
 	else
@@ -3596,8 +4138,70 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
       free(Tp);
     }
   }
+  // the primes of the operators of the decomposition, for the operators of the fields of -embeddings
+  D_primes = data.ps;
   decomposition_clear(D);
-  free(data.ps);
+
+#ifdef OMF5_HAS_EMBEDDINGS
+  // -embeddings: the balls and the characteristic polynomials of the forms which are not old, and the exact
+  // eigenvalues of those of degree at most the bound, or whose embeddings were not separated
+  for (c = 0; (c < genus->num_conductors) && emb; c++)
+    for (i = 0; i < evs[c]->num; i++) {
+      weight_eval_struct* E = &(ev_data[c][i]);
+      slong d;
+      if (E->emb == NULL)
+	continue;
+      d = E->emb->d;
+      if (weight_combo_num > 0) {
+	// s is linear in the operator
+	fmpq* sr = _fmpq_vec_init(d);
+	fmpq_t t;
+	slong j;
+	fmpq_init(t);
+	for (m = 0; m < weight_combo_num; m++)
+	  for (j = 0; j < d; j++) {
+	    fmpq_mul_si(t, fmpq_mat_entry(E->emb->S, combo_idx[m], j), m + 1);
+	    fmpq_add(sr + j, sr + j, t);
+	  }
+	emb_set_row(E->emb, nq, sr);
+	fmpq_clear(t);
+	_fmpq_vec_clear(sr, d);
+      }
+      emb_compute(E->emb, weight_emb_digits);
+      if (!E->emb->separated)
+	fprintf(stderr, "Warning: -embeddings: the embeddings of the form %ld of conductor %ld (degree %ld) are not separated; its eigenvalues are computed exactly\n",
+		(long)i, (long)genus->conductors[c], (long)d);
+      E->cp = (fmpz_poly_struct*)malloc(nqe * sizeof(fmpz_poly_struct));
+      for (n = 0; n < nqe; n++)
+	fmpz_poly_init(E->cp + n);
+      emb_charpolys(E->cp, E->emb);
+      E->emb_exact = (d <= weight_emb_bound) || !E->emb->separated;
+      if (E->emb_exact) {
+	fmpq_poly_struct* mu = (fmpq_poly_struct*)malloc(nqe * sizeof(fmpq_poly_struct));
+	for (n = 0; n < nqe; n++)
+	  fmpq_poly_init(mu + n);
+	emb_exact(mu, E->emb);
+	for (n = nq; n < nqe; n++)
+	  fmpq_poly_clear(mu + n);
+	for (n = 0; n < nq; n++) {
+	  nf_elem_set_fmpq_poly(evals[c][i * nq + n], mu + n, evs[c]->nfs[i]);
+#ifndef NDEBUG
+	  {
+	    fmpz_poly_t cpx;
+	    fmpz_poly_init(cpx);
+	    weight_nf_charpoly(cpx, evals[c][i * nq + n], evs[c]->nfs[i]);
+	    assert(fmpz_poly_equal(cpx, E->cp + n));
+	    fmpz_poly_clear(cpx);
+	  }
+#endif
+	  fmpq_poly_clear(mu + n);
+	}
+	free(mu);
+      }
+    }
+#endif
+  (void)nqe;
+  (void)combo_idx;
 
   // The types, as for the weight 0: from the factors at the primes q of xps2 which do not divide the
   // discriminant (and are in xps), LIFT_TYPE_MIN_PRIMES of them at least. A form is a lift when it has the
@@ -3614,9 +4218,20 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
 	  for (m = 0; (m < xnum_ps) && (xps[m] != q); m++);
 	  assert(m < xnum_ps);
 	  assert(has_ev[c][i * nq + m] && has_ev[c][i * nq + xnum_ps + n]);
+#ifdef OMF5_HAS_EMBEDDINGS
+	  if ((ev_data[c][i].emb != NULL) && !ev_data[c][i].emb_exact)
+	    t = emb_lpoly_type(ev_data[c][i].emb, m, xnum_ps + n, q, a, b, &(ev_data[c][i].type_proven));
+	  else
+#endif
 	  t = lpoly_type(evals[c][i * nq + m], evals[c][i * nq + xnum_ps + n], q, a, b, evs[c]->nfs[i]);
 	  evs[c]->lift_type[i] = (evs[c]->lift_type[i] == U) ? t : ((evs[c]->lift_type[i] == t) ? t : G);
 	}
+#ifdef OMF5_HAS_EMBEDDINGS
+	// only a Yoshida type at a prime may be unproven, and the type at that prime is then Y or G, so the
+	// merged type is proven unless it is Y
+	if (evs[c]->lift_type[i] != Y)
+	  ev_data[c][i].type_proven = true;
+#endif
       }
 
   printf("{");
@@ -3626,7 +4241,15 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
       printf("{ 'aut_rep_type' : '%c', ", "GYPFOU"[evs[c]->lift_type[i]]);
       printf("'field_poly' : '");
       fmpq_poly_print(evs[c]->nfs[i]->pol);
-      printf("', 'lambda_p' : [");
+      printf("', ");
+#ifdef OMF5_HAS_EMBEDDINGS
+      if (emb)
+	weight_emb_print_form(&(ev_data[c][i]), evs[c], i, D_primes, evals[c] + i * nq,
+			      has_ev[c] + i * nq, num_ps, num_ps2, xnum_ps, combo_idx, nq);
+      else
+#endif
+      {
+      printf("'lambda_p' : [");
       // only the eigenvalues at the primes of ps and ps2, which come first in xps and xps2
       for (n = 0; n < num_ps + num_ps2; n++) {
 	k = (n < num_ps) ? n : xnum_ps + (n - num_ps);
@@ -3642,7 +4265,9 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
       }
       if (num_ps2 == 0)
 	printf("], 'lambda_p_square' : [");
-      printf("], }, ");
+      printf("], ");
+      }
+      printf("}, ");
     }
     printf("], ");
   }
@@ -3659,6 +4284,10 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
   free(ev_data);
   free(bpoly);
   free(aut_order);
+  free(D_primes);
+#ifdef OMF5_HAS_EMBEDDINGS
+  free(emb_np);
+#endif
   for (c = 0; c < genus->num_conductors; c++) {
     for (i = 0; i < evs[c]->num * nq; i++)
       nf_elem_clear(evals[c][i], evs[c]->nfs[i / nq]);

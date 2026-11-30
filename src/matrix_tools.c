@@ -1830,6 +1830,7 @@ void hecke_charpoly(fmpq_poly_t f, const fmpq_mat_t T)
 
 // tries to get an eigenvecetor for T over the subspace W
 bool matrix_tools_quiet = false;
+bool matrix_tools_skip_eigenvector = false;
 
 bool get_eigenvector_on_subspace(nf_elem_t* evec, nf_t nf, const fmpq_mat_t T,
 				 const fmpq_mat_t basis_W)
@@ -1859,7 +1860,14 @@ bool get_eigenvector_on_subspace(nf_elem_t* evec, nf_t nf, const fmpq_mat_t T,
   
   is_irred = fmpq_poly_is_irreducible(f);
 
-  if (is_irred) {
+  if (is_irred && matrix_tools_skip_eigenvector) {
+    nf_init(nf, f);
+    for (i = 0; i < dim; i++) {
+      nf_elem_init(evec[i], nf);
+      nf_elem_zero(evec[i], nf);
+    }
+  }
+  else if (is_irred) {
     nf_init(nf, f);
     evec_W = (nf_elem_t*) malloc(dim_W * sizeof(nf_elem_t));
     get_eigenvector(evec_W, nf, T_W);
