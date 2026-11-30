@@ -5,6 +5,9 @@
 #include <stdlib.h>
 
 #include <flint/nmod_mat.h>
+#include <flint/nmod_poly.h>
+#include <flint/fmpz_poly.h>
+#include <flint/ulong_extras.h>
 
 #include "flint_compat.h"
 
@@ -1710,6 +1713,121 @@ void get_eigenvector(nf_elem_t* evec, nf_t nf, const fmpq_mat_t T)
   return;
 }
 
+// T modulo the prime ell, if no denominator of T is divisible by ell
+static bool fmpq_mat_get_nmod_mat(nmod_mat_t Tl, const fmpq_mat_t T, ulong ell)
+{
+  slong i, j;
+  ulong d, u;
+
+  for (i = 0; i < fmpq_mat_nrows(T); i++)
+    for (j = 0; j < fmpq_mat_ncols(T); j++) {
+      d = fmpz_fdiv_ui(fmpq_mat_entry_den(T, i, j), ell);
+      if (d == 0)
+	return false;
+      u = fmpz_fdiv_ui(fmpq_mat_entry_num(T, i, j), ell);
+      nmod_mat_entry(Tl, i, j) = n_mulmod2_preinv(u, n_invmod(d, ell), ell, Tl->mod.ninv);
+    }
+  return true;
+}
+
+void hecke_charpoly(fmpq_poly_t f, const fmpq_mat_t T)
+{
+  slong n, i, j;
+  fmpq_t row, col, t;
+  fmpz_t bound, mod;
+  fmpz_poly_t res;
+  nmod_mat_t Tl;
+  nmod_poly_t cl, rl;
+  ulong ell;
+  bool checked, ok;
+
+  n = fmpq_mat_nrows(T);
+  assert(n == fmpq_mat_ncols(T));
+  if (n == 0) {
+    fmpq_poly_one(f);
+    return;
+  }
+
+  // Every eigenvalue is at most B in absolute value, B the smaller of the largest sum of the absolute values
+  // of a row and of a column, so the coefficient of x^(n-k) of f is at most binomial(n, k) B^k, and all are
+  // at most (B + 1)^n.
+  fmpq_init(row);
+  fmpq_init(col);
+  fmpq_init(t);
+  fmpz_init(bound);
+  fmpz_init(mod);
+  {
+    fmpq_t rmax, cmax;
+    fmpq_init(rmax);
+    fmpq_init(cmax);
+    for (i = 0; i < n; i++) {
+      fmpq_zero(row);
+      fmpq_zero(col);
+      for (j = 0; j < n; j++) {
+	fmpq_abs(t, fmpq_mat_entry(T, i, j));
+	fmpq_add(row, row, t);
+	fmpq_abs(t, fmpq_mat_entry(T, j, i));
+	fmpq_add(col, col, t);
+      }
+      if (fmpq_cmp(row, rmax) > 0)
+	fmpq_set(rmax, row);
+      if (fmpq_cmp(col, cmax) > 0)
+	fmpq_set(cmax, col);
+    }
+    if (fmpq_cmp(cmax, rmax) < 0)
+      fmpq_set(rmax, cmax);
+    fmpz_cdiv_q(bound, fmpq_numref(rmax), fmpq_denref(rmax));
+    fmpq_clear(rmax);
+    fmpq_clear(cmax);
+  }
+  fmpz_add_ui(bound, bound, 1);
+  fmpz_pow_ui(bound, bound, n);
+  fmpz_mul_ui(bound, bound, 2);
+
+  fmpz_poly_init(res);
+  fmpz_one(mod);
+  ell = UWORD(1) << (FLINT_BITS - 2);
+  checked = false;
+  ok = true;
+  while (!checked) {
+    ell = n_nextprime(ell, 1);
+    nmod_mat_init(Tl, n, n, ell);
+    if (fmpq_mat_get_nmod_mat(Tl, T, ell)) {
+      nmod_poly_init(cl, ell);
+      nmod_mat_charpoly(cl, Tl);
+      if (fmpz_cmp(mod, bound) <= 0) {
+	fmpz_poly_CRT_ui(res, res, mod, cl, 1);
+	fmpz_mul_ui(mod, mod, ell);
+      }
+      else {
+	// the check, at one more prime
+	nmod_poly_init(rl, ell);
+	fmpz_poly_get_nmod_poly(rl, res);
+	ok = nmod_poly_equal(rl, cl);
+	nmod_poly_clear(rl);
+	checked = true;
+      }
+      nmod_poly_clear(cl);
+    }
+    nmod_mat_clear(Tl);
+  }
+
+  if (ok)
+    fmpq_poly_set_fmpz_poly(f, res);
+  else {
+    fprintf(stderr, "hecke_charpoly: the characteristic polynomial is not in Z[x]; computed over Q\n");
+    fmpq_mat_charpoly(f, T);
+  }
+
+  fmpz_poly_clear(res);
+  fmpz_clear(mod);
+  fmpz_clear(bound);
+  fmpq_clear(t);
+  fmpq_clear(col);
+  fmpq_clear(row);
+  return;
+}
+
 // tries to get an eigenvecetor for T over the subspace W
 bool matrix_tools_quiet = false;
 
@@ -1731,7 +1849,7 @@ bool get_eigenvector_on_subspace(nf_elem_t* evec, nf_t nf, const fmpq_mat_t T,
   fmpq_mat_init(T_W, dim_W, dim_W);
   restrict_mat(T_W, T, basis_W);
   fmpq_poly_init(f);
-  fmpq_mat_charpoly(f, T_W);
+  hecke_charpoly(f, T_W);
 
   if (!matrix_tools_quiet) {
     fprintf(stderr, "constructing eigenvector for poly\n");

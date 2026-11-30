@@ -381,6 +381,14 @@ void fq_nmod_mat_init_set_fmpz_mat(fq_nmod_mat_t dest, const fmpz_mat_t mat, con
 
 void restrict_mat(fmpq_mat_t res_T, const fmpq_mat_t T, const fmpq_mat_t basis_W);
 
+// f = the characteristic polynomial of T, a matrix whose eigenvalues are algebraic integers (a Hecke operator,
+// normalized so that its eigenvalues are, on a subspace which it preserves), so that f is in Z[x]. It is
+// computed modulo primes until their product exceeds twice a bound on its coefficients, and checked at
+// one more prime; if the check fails, it is computed by fmpq_mat_charpoly, and a line on stderr says so.
+// The result is proven only when f is in Z[x]: that is assumed, and the check at one more prime is not a
+// proof of it.
+void hecke_charpoly(fmpq_poly_t f, const fmpq_mat_t T);
+
 // res = v * mat, for a row vector v over the number field nf.
 // The entries of res are initialized, and res is not v.
 void nf_elem_vec_mul_fmpq_mat(nf_elem_t* res, const nf_elem_t* v, const fmpq_mat_t mat, const nf_t nf);
