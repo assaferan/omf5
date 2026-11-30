@@ -74,6 +74,7 @@ typedef struct {
   // the numerical part, after emb_compute
   bool separated;
   slong prec;
+  slong digits; // of the last emb_compute
   arb_ptr alpha; // d, ascending
   arb_ptr lam;   // nq * d: lam[n * d + k] at the k-th embedding
 } emb_struct;
@@ -105,12 +106,14 @@ void emb_charpolys(fmpz_poly_struct* cp, emb_t E);
 void emb_exact(fmpq_poly_struct* mu, const emb_t E);
 
 // The type, as lpoly_type, from the operators n1 = T_p and n2 = T_{p^2} at the prime p, for the weight
-// (a, b), a > 0; needs emb_compute with separated. The test of the Saito-Kurokawa type is proven from the
-// balls; a Yoshida type, the discriminant being a square in K, is found when it is a square modulo
+// (a, b), a > 0; needs emb_compute with separated, of the given digits. The test of the Saito-Kurokawa type
+// is proven from the balls, which are computed again with twice the digits (from the most they have), up to EMB_TYPE_DOUBLINGS times,
+// while they do not decide it (exits with an error after that); a Yoshida type, the discriminant being a square in K, is found when it is a square modulo
 // EMB_SQUARE_PRIMES primes, which is reported on stderr and sets *proven to false, and refuted by a prime at which
 // it is not a square, or by a negative embedding.
 #define EMB_SQUARE_PRIMES 32
-aut_type emb_lpoly_type(emb_t E, slong n1, slong n2, slong p, int a, int b, bool* proven);
+#define EMB_TYPE_DOUBLINGS 4
+aut_type emb_lpoly_type(emb_t E, slong n1, slong n2, slong p, int a, int b, slong digits, bool* proven);
 
 #endif // __FLINT_RELEASE >= 30000
 

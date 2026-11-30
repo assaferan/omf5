@@ -4220,7 +4220,8 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
 	  assert(has_ev[c][i * nq + m] && has_ev[c][i * nq + xnum_ps + n]);
 #ifdef OMF5_HAS_EMBEDDINGS
 	  if ((ev_data[c][i].emb != NULL) && !ev_data[c][i].emb_exact)
-	    t = emb_lpoly_type(ev_data[c][i].emb, m, xnum_ps + n, q, a, b, &(ev_data[c][i].type_proven));
+	    t = emb_lpoly_type(ev_data[c][i].emb, m, xnum_ps + n, q, a, b, weight_emb_digits,
+			       &(ev_data[c][i].type_proven));
 	  else
 #endif
 	  t = lpoly_type(evals[c][i * nq + m], evals[c][i * nq + xnum_ps + n], q, a, b, evs[c]->nfs[i]);

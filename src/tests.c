@@ -2766,7 +2766,24 @@ STATUS test_embeddings()
     ok = ok && (fmpq_poly_length(mu + 0) == 2) && fmpz_equal_si(mu[0].coeffs, 1) && fmpz_equal_si(mu[0].coeffs + 1, 1) &&
       fmpz_is_one(mu[0].den);
     ok = ok && (fmpq_poly_length(mu + 2) == 2) && fmpz_equal_si(mu[2].coeffs, -2) && fmpz_equal_si(mu[2].coeffs + 1, -3);
-    ok = ok && (emb_lpoly_type(E, 0, 1, 2, 1, 0, &proven) == G) && proven;
+    ok = ok && (emb_lpoly_type(E, 0, 1, 2, 1, 0, 30, &proven) == G) && proven;
+  }
+  if (ok) {
+    // T_p = alpha and T_{p^2} = 6 alpha - 60 at p = 2 for a = 1: the discriminant is (alpha - 24)^2, so P.
+    // With balls too wide to decide it, the type is found by computing them again with more digits.
+    fmpq_zero(s + 0);
+    fmpq_one(s + 1);
+    emb_set_row(E, 0, s);
+    fmpq_set_si(s + 0, -60, 1);
+    fmpq_set_si(s + 1, 6, 1);
+    emb_set_row(E, 1, s);
+    emb_compute(E, 30);
+    for (k = 0; k < 2; k++) {
+      arb_add_error_2exp_si(E->lam + 0 * 2 + k, 10);
+      arb_add_error_2exp_si(E->lam + 1 * 2 + k, 10);
+    }
+    ok = (emb_lpoly_type(E, 0, 1, 2, 1, 0, 30, &proven) == P) && proven && E->separated &&
+      (E->digits == 60) && (arb_rel_accuracy_bits(E->lam) > 150);
   }
   if (ok) {
     // an orbit which is not separated: A = [[0, 1], [N, 0]] with N = 3 * 2^61 and s = c A, so that the
