@@ -1106,8 +1106,8 @@ bool square_matrix_change_basis_fits(square_matrix_t res, const fmpz_mat_t t1, c
    unimodular (integral, with an integral inverse), so that gram is a gram matrix of the lattice. The matrix of s0^(-1) s
    is (S0inv S) / (d0inv d), so it takes gram0 to gram when (S0inv S)^T gram0 (S0inv S) =
    (d0inv d)^2 gram. Found with big integers, since greedy may have overflowed. */
-static bool greedy_is_valid(const square_matrix_t gram0, const isometry_t s0, const square_matrix_t gram,
-			    const isometry_t s)
+static bool greedy_is_valid_fmpz(const square_matrix_t gram0, const isometry_t s0, const square_matrix_t gram,
+				 const isometry_t s)
 {
   fmpz_mat_t A, B, M, Mt, G0, G, P;
   fmpz_t c;
@@ -1180,6 +1180,126 @@ static bool greedy_is_valid(const square_matrix_t gram0, const isometry_t s0, co
   fmpz_mat_clear(P);
 
   return valid;
+}
+
+typedef __int128 Z128;
+
+// Whether all the entries of mat are below 2^bits in absolute value.
+static bool square_matrix_is_below(const square_matrix_t mat, int bits)
+{
+  int i, j;
+
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++)
+      if ((mat[i][j] >= ((Z64)1 << bits)) || (mat[i][j] <= -((Z64)1 << bits)))
+	return false;
+  return true;
+}
+
+// The product of a and b, whose entries are below 2^61 in absolute value, in 128 bits.
+static void square_matrix_mul_128(Z128 prod[QF_RANK][QF_RANK], const square_matrix_t a, const square_matrix_t b)
+{
+  int i, j, k;
+
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      prod[i][j] = 0;
+      for (k = 0; k < QF_RANK; k++)
+	prod[i][j] += (Z128)a[i][k] * b[k][j];
+    }
+  return;
+}
+
+// Whether all the entries of prod are divisible by c, which is not 0.
+static bool mat_128_is_divisible(Z128 prod[QF_RANK][QF_RANK], Z128 c)
+{
+  int i, j;
+
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++)
+      if (prod[i][j] % c != 0)
+	return false;
+  return true;
+}
+
+/* greedy_is_valid in 128-bit arithmetic, when the entries are small enough for it: returns 1 when
+   greedy is valid, 0 when it is not, and -1 when the bounds below do not hold. The matrix of
+   s0^(-1) s is T = (S0inv S) / (d0inv d) when the latter is integral, and then the condition on the
+   gram matrices is T^T gram0 T = gram. The caller has checked that s and s0 have the same
+   denominators, so that these are not 0 when those of s are not. */
+static int greedy_is_valid_128(const square_matrix_t gram0, const isometry_t s0, const square_matrix_t gram,
+			       const isometry_t s)
+{
+  Z128 M[QF_RANK][QF_RANK], W[QF_RANK][QF_RANK], c, t;
+  Z64 T[QF_RANK][QF_RANK];
+  int i, j, k;
+
+  if (!square_matrix_is_below(s0->s, 61) || !square_matrix_is_below(s0->s_inv, 61)
+      || !square_matrix_is_below(s->s, 61) || !square_matrix_is_below(s->s_inv, 61)
+      || !square_matrix_is_below(gram0, 40) || (s->denom == 0) || (s->inv_denom == 0))
+    return -1;
+
+  // s0^(-1) s = M / (d0inv d) is integral, with entries below 2^31
+  square_matrix_mul_128(M, s0->s_inv, s->s);
+  c = (Z128)s0->inv_denom * s->denom;
+  if (!mat_128_is_divisible(M, c))
+    return 0;
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      t = M[i][j] / c;
+      if ((t >= ((Z128)1 << 31)) || (t <= -((Z128)1 << 31)))
+	return -1;
+      T[i][j] = (Z64)t;
+    }
+
+  // T^T gram0 T = gram; gram0 T is below 5 2^71, and the product below 5^2 2^102
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      W[i][j] = 0;
+      for (k = 0; k < QF_RANK; k++)
+	W[i][j] += (Z128)gram0[i][k] * T[k][j];
+    }
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      t = 0;
+      for (k = 0; k < QF_RANK; k++)
+	t += (Z128)T[k][i] * W[k][j];
+      if (t != gram[i][j])
+	return 0;
+    }
+
+  // so is its inverse s^(-1) s0 = (Sinv S0) / (dinv d0): the change of basis is unimodular
+  square_matrix_mul_128(M, s->s_inv, s0->s);
+  c = (Z128)s->inv_denom * s0->denom;
+  if (!mat_128_is_divisible(M, c))
+    return 0;
+
+  // s->s_inv is the inverse of s->s: S Sinv = d dinv I
+  square_matrix_mul_128(M, s->s, s->s_inv);
+  c = (Z128)s->denom * s->inv_denom;
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++)
+      if (M[i][j] != ((i == j) ? c : 0))
+	return 0;
+
+  return 1;
+}
+
+static bool greedy_is_valid(const square_matrix_t gram0, const isometry_t s0, const square_matrix_t gram,
+			    const isometry_t s)
+{
+  int valid;
+
+  if ((s->denom != s0->denom) || (s->inv_denom != s0->inv_denom))
+    return false;
+
+  valid = greedy_is_valid_128(gram0, s0, gram, s);
+#ifdef DEBUG
+  assert((valid < 0) || ((valid == 1) == greedy_is_valid_fmpz(gram0, s0, gram, s)));
+#endif // DEBUG
+  if (valid >= 0)
+    return (valid == 1);
+  return greedy_is_valid_fmpz(gram0, s0, gram, s);
 }
 
 /* Replaces gram by its greedy reduction when greedy ends, its arithmetic is checked to be right and
