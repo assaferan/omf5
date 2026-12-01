@@ -390,9 +390,172 @@ void square_matrix_mul_vec_left(vector_t prod, const vector_t vec, const square_
   return;
 }
 
+typedef __int128 Z128;
+
+static Z128 z128_abs(Z128 x)
+{
+  return (x < 0) ? -x : x;
+}
+
+// the gcd of a and b, which are not both 0 and are below 2^127 in absolute value
+static Z128 z128_gcd(Z128 a, Z128 b)
+{
+  Z128 t;
+
+  a = z128_abs(a);
+  b = z128_abs(b);
+  while (b != 0) {
+    t = a % b;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+
+// The determinant of the 4 x 4 matrix of the rows and columns of mat other than row r and column c,
+// whose entries are below 2^23 in absolute value, so that it is below 24 2^92.
+static Z128 square_matrix_minor_4(const square_matrix_t mat, int r, int c)
+{
+  Z64 m[4][4];
+  Z128 lo[6], hi[6];
+  int i, j, ii, jj;
+
+  for (i = 0, ii = 0; i < QF_RANK; i++) {
+    if (i == r)
+      continue;
+    for (j = 0, jj = 0; j < QF_RANK; j++) {
+      if (j == c)
+	continue;
+      m[ii][jj++] = mat[i][j];
+    }
+    ii++;
+  }
+  // the Laplace expansion along the first two rows: the 2 x 2 minors of the columns (0,1), (0,2),
+  // (0,3), (1,2), (1,3), (2,3) in rows 0, 1 and in rows 2, 3
+  lo[0] = (Z128)m[0][0]*m[1][1] - (Z128)m[0][1]*m[1][0];
+  lo[1] = (Z128)m[0][0]*m[1][2] - (Z128)m[0][2]*m[1][0];
+  lo[2] = (Z128)m[0][0]*m[1][3] - (Z128)m[0][3]*m[1][0];
+  lo[3] = (Z128)m[0][1]*m[1][2] - (Z128)m[0][2]*m[1][1];
+  lo[4] = (Z128)m[0][1]*m[1][3] - (Z128)m[0][3]*m[1][1];
+  lo[5] = (Z128)m[0][2]*m[1][3] - (Z128)m[0][3]*m[1][2];
+  hi[0] = (Z128)m[2][0]*m[3][1] - (Z128)m[2][1]*m[3][0];
+  hi[1] = (Z128)m[2][0]*m[3][2] - (Z128)m[2][2]*m[3][0];
+  hi[2] = (Z128)m[2][0]*m[3][3] - (Z128)m[2][3]*m[3][0];
+  hi[3] = (Z128)m[2][1]*m[3][2] - (Z128)m[2][2]*m[3][1];
+  hi[4] = (Z128)m[2][1]*m[3][3] - (Z128)m[2][3]*m[3][1];
+  hi[5] = (Z128)m[2][2]*m[3][3] - (Z128)m[2][3]*m[3][2];
+  return lo[0]*hi[5] - lo[1]*hi[4] + lo[2]*hi[3] + lo[3]*hi[2] - lo[4]*hi[1] + lo[5]*hi[0];
+}
+
+/* square_matrix_inv_fits in 128-bit arithmetic, for mat with entries below 2^23 in absolute value:
+   the inverse of mat / denom is denom adj(mat) / det(mat), its entries are put in lowest terms, and
+   the common denominator is the lcm of their denominators, as fmpq_mat_get_fmpz_mat_matwise finds it.
+   Returns 1 when the inverse fits in 64 bits, 0 when it does not, and -1 when it is not decided
+   here (larger entries, denom not positive, det(mat) = 0, or an intermediate value too large). */
+static int square_matrix_inv_fits_128(square_matrix_t inv, Z64* inv_denom, const square_matrix_t mat, Z64 denom)
+{
+  Z128 num[QF_RANK][QF_RANK], den[QF_RANK][QF_RANK], adj[QF_RANK][QF_RANK], det, g, l, t;
+  int i, j;
+
+  // fmpq_set_si takes the denominator as an unsigned word, so a negative one is left to it
+  if (denom <= 0)
+    return -1;
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++)
+      if ((mat[i][j] >= (1 << 23)) || (mat[i][j] <= -(1 << 23)))
+	return -1;
+
+  // adj[i][j] is the cofactor of the entry (j, i); det is below 120 2^115
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      adj[i][j] = square_matrix_minor_4(mat, j, i);
+      if ((i + j) % 2 == 1)
+	adj[i][j] = -adj[i][j];
+    }
+  det = 0;
+  for (j = 0; j < QF_RANK; j++)
+    det += (Z128)mat[0][j] * adj[j][0];
+  if (det == 0)
+    return -1;
+
+  // the entry (i, j) of the inverse is denom adj[i][j] / det, in lowest terms with a positive
+  // denominator
+  l = 1;
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      if (adj[i][j] == 0) {
+	num[i][j] = 0;
+	den[i][j] = 1;
+	continue;
+      }
+      g = z128_gcd(adj[i][j], det);
+      num[i][j] = adj[i][j] / g;
+      den[i][j] = det / g;
+      g = z128_gcd(denom, den[i][j]);
+      den[i][j] /= g;
+      t = denom / g;
+      // num[i][j] is below 24 2^92 and t below 2^63
+      if ((z128_abs(num[i][j]) >= ((Z128)1 << 63)) && (z128_abs(t) > 1))
+	return -1;
+      if (z128_abs(t) >= ((Z128)1 << 63))
+	return -1;
+      num[i][j] *= t;
+      if (den[i][j] < 0) {
+	num[i][j] = -num[i][j];
+	den[i][j] = -den[i][j];
+      }
+      // the lcm, which is decided to not fit once it is 2^63 or more
+      g = z128_gcd(l, den[i][j]);
+      if (den[i][j] / g >= (((Z128)1 << 64) / l))
+	return 0;
+      l = l / g * den[i][j];
+      if (l >= ((Z128)1 << 63))
+	return 0;
+    }
+
+  // the entries are num[i][j] l / den[i][j], with l / den[i][j] below 2^63; inv is set only when
+  // they all fit, as with fmpq
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      t = l / den[i][j];
+      if (z128_abs(num[i][j]) > ((Z128)1 << 63))
+	return 0;
+      t *= num[i][j];
+      if ((t > (Z128)INT64_MAX) || (t < (Z128)INT64_MIN))
+	return 0;
+      num[i][j] = t;
+    }
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++)
+      inv[i][j] = (Z64)num[i][j];
+  *inv_denom = (Z64)l;
+  return 1;
+}
+
+static bool square_matrix_inv_fits_fmpq(square_matrix_t inv, Z64* inv_denom, const square_matrix_t mat, Z64 denom);
+
 bool square_matrix_inv_fits(square_matrix_t inv, Z64* inv_denom, const square_matrix_t mat, Z64 denom)
 {
-  // !! TODO - at the moment we just use fmpq_mat, which is slow. Can do better
+  int fits;
+
+  fits = square_matrix_inv_fits_128(inv, inv_denom, mat, denom);
+#ifdef DEBUG
+  if (fits >= 0) {
+    square_matrix_t inv2;
+    Z64 inv_denom2;
+    bool fits2;
+    fits2 = square_matrix_inv_fits_fmpq(inv2, &inv_denom2, mat, denom);
+    assert((fits == 1) == fits2);
+    assert(!fits2 || (square_matrix_is_equal(inv, inv2) && (*inv_denom == inv_denom2)));
+  }
+#endif // DEBUG
+  if (fits >= 0)
+    return (fits == 1);
+  return square_matrix_inv_fits_fmpq(inv, inv_denom, mat, denom);
+}
+
+static bool square_matrix_inv_fits_fmpq(square_matrix_t inv, Z64* inv_denom, const square_matrix_t mat, Z64 denom)
+{
   fmpq_mat_t s, s_inv;
   int i, j;
   bool fits;
