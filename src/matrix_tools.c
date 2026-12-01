@@ -410,20 +410,45 @@ Z64 vec_len(const vector_t x, const square_matrix_t q, int dim)
   return xqx;
 }
 
+// The candidates x of find_x_closest with the coordinates of index at least k still to be chosen, the
+// earlier ones in x and partial = Q(x) restricted to the chosen coordinates and the last one, which is
+// -1. The candidates are visited in the order of the mixed radix number with the coordinate 0 the most
+// significant, and the first one of smallest norm is kept.
+static void find_x_closest_from(vector_t x_closest, Z64* min_dist, vector_t x, int k, Z64 partial,
+				const vector_t x_min, const vector_t x_max, int dim, const square_matrix_t q)
+{
+  Z64 lin, t;
+  int i;
+
+  // dim is at most QF_RANK; the second bound tells the compiler so
+  if ((k >= dim-1) || (k >= QF_RANK-1)) {
+    if (partial < *min_dist) {
+      *min_dist = partial;
+      for (i = 0; i < dim-1; i++)
+	x_closest[i] = x[i];
+    }
+    return;
+  }
+
+  // Q(x) gains q[k][k] t^2 + 2 t lin when the coordinate k is t
+  lin = -q[k][dim-1];
+  for (i = 0; i < k; i++)
+    lin += q[i][k] * x[i];
+  for (t = x_min[k]; t <= x_max[k]; t++) {
+    x[k] = t;
+    find_x_closest_from(x_closest, min_dist, x, k+1, partial + t * (q[k][k] * t + 2 * lin),
+			x_min, x_max, dim, q);
+  }
+
+  return;
+}
+
 void find_x_closest(vector_t x_closest, const vector_t y_int, const vector_t voronoi, Z64 det, int dim, const square_matrix_t q)
 {
-  vector_t x, x_min, x_max, x_num;
-  int i, j, num_xs, x_idx;
-  Z64 min_dist, xqx, tmp;
+  vector_t x, x_min, x_max;
+  int i;
+  Z64 min_dist, tmp;
 
-#ifdef DEBUG_LEVEL_FULL
-  isometry_t g,min_g;
-  square_matrix_t x_gram;
-  
-  isometry_init(g);
-  isometry_init(min_g);
-#endif // DEBUG_LEVEL_FULL
-  
   for ( i = 0; i < dim-1; i++) {
     tmp =  y_int[i] - det*voronoi[i];
     x_min[i] = ((tmp >= 0) ? tmp+det-1 : tmp)/det;
@@ -432,50 +457,10 @@ void find_x_closest(vector_t x_closest, const vector_t y_int, const vector_t vor
     tmp =  y_int[i] + det*voronoi[i];
     x_max[i] = ((tmp >= 0) ? tmp : tmp-det+1)/det;
   }
-  
-  for (i = 0; i < dim-1; i++)
-    x_num[i] = x_max[i] - x_min[i] + 1;
-  
-  num_xs = 1;
-  for (i = 0; i < dim-1; i++)
-    num_xs *= x_num[i];
+
   // This should be infinity
   min_dist = INT_MAX;
-  for (x_idx = 0; x_idx < num_xs; x_idx++) {
-    tmp = x_idx;
-    for ( i = 0; i < dim-1; i++) {
-      j = dim-2-i;
-      x[j] = x_min[j] + (tmp % x_num[j]);
-      tmp /= x_num[j];
-    }
-    
-#ifdef DEBUG_LEVEL_FULL
-    for ( i = 0; i < dim-1; i++)
-      g->s[i][dim-1] = -x[i];
-    for ( i = 0; i < dim-1; i++)
-      g->s_inv[i][dim-1] = x[i];
-    square_matrix_mul(x_gram, g->s, g->s_inv);
-    assert(square_matrix_is_one(x_gram));
-#endif // DEBUG_LEVEL_FULL
-
-    x[dim-1] = -1;
-    xqx = vec_len(x, q, dim);
-
-#ifdef DEBUG_LEVEL_FULL
-   // this is very slow and inefficient, we attempt to replace it by something faster
-    isometry_transform_gram(x_gram, g, q);
-    assert(xqx == x_gram[dim-1][dim-1]);
-#endif // DEBUG_LEVEL_FULL
-    
-    if (xqx < min_dist) {
-      min_dist = xqx;
-#ifdef DEBUG_LEVEL_FULL
-      isometry_init_set(min_g, g);
-#endif // DEBUG_LEVEL_FULL
-      for (j = 0; j < dim-1; j++)
-	x_closest[j] = x[j];
-    }
-  }
+  find_x_closest_from(x_closest, &min_dist, x, 0, q[dim-1][dim-1], x_min, x_max, dim, q);
 
 #ifdef DEBUG_LEVEL_FULL
   printf("x_closest = \n");
@@ -823,7 +808,7 @@ static long greedy_passes_left = -1;
 
 void greedy(square_matrix_t gram, isometry_t s, int dim)
 {
-  int* perm_norm;
+  int perm_norm[QF_RANK];
   int perm[QF_RANK];
   int i;
 
@@ -841,8 +826,6 @@ void greedy(square_matrix_t gram, isometry_t s, int dim)
     
   if (dim == 1) return;
 
-  perm_norm = (int*)malloc(dim*sizeof(int));
-  
   do {
     // the bound of greedy_checked: stop, with gram and s consistent, as each pass changes both
     if (greedy_passes_left == 0)
@@ -940,8 +923,6 @@ void greedy(square_matrix_t gram, isometry_t s, int dim)
 #endif // DEBUG_LEVEL_FULL
     
   } while (gram[dim-1][dim-1] < gram[dim-2][dim-2]);
-  
-  free(perm_norm);
   
   return;
 
