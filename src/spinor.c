@@ -618,20 +618,28 @@ static bool spinor_norm_isom_fast(W64* norm, const spinor_t spinor, const isomet
     inv = n_invmod(x, p.n);
     if ((isom->denom < 0) != neg)
       inv = nmod_neg(inv, p);
+    // s modulo p, reduced with the precomputed inverse of p rather than by division
     for (i = 0; i < QF_RANK; i++)
       for (j = 0; j < QF_RANK; j++) {
-	x = abs_ui(isom->s[i][j]) % p.n;
-	if (isom->s[i][j] < 0)
-	  x = nmod_neg(x, p);
-	mat_p[i][j] = nmod_mul(x, inv, p);
+	NMOD_RED(x, abs_ui(isom->s[i][j]), p);
+	mat_p[i][j] = ((isom->s[i][j] < 0) && (x != 0)) ? p.n - x : x;
       }
-    // the images of the basis of the radical, rads * mat_p^t
+    // the images of the basis of the radical, rads * mat_p^t, times inv; a sum of QF_RANK
+    // products of residues fits in a word when p < 2^30, and is reduced once
     for (i = 0; i < r; i++)
       for (j = 0; j < QF_RANK; j++) {
-	c = 0;
-	for (k = 0; k < QF_RANK; k++)
-	  c = nmod_add(c, nmod_mul(nmod_mat_entry(spinor->rads[prime_idx], i, k), mat_p[j][k], p), p);
-	rad_mat[i][j] = c;
+	if (p.n < (UWORD(1) << 30)) {
+	  c = 0;
+	  for (k = 0; k < QF_RANK; k++)
+	    c += nmod_mat_entry(spinor->rads[prime_idx], i, k) * mat_p[j][k];
+	  NMOD_RED(c, c, p);
+	}
+	else {
+	  c = 0;
+	  for (k = 0; k < QF_RANK; k++)
+	    c = nmod_add(c, nmod_mul(nmod_mat_entry(spinor->rads[prime_idx], i, k), mat_p[j][k], p), p);
+	}
+	rad_mat[i][j] = nmod_mul(c, inv, p);
       }
     if (p.n == 4) {
       // the radical modulo 2 is a line
