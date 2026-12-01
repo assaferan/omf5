@@ -495,11 +495,19 @@ W64 spinor_norm(const spinor_t spinor, matrix_TYP* mat, int denom)
   return val;
 }
 
+static ulong spinor_prime(const spinor_t spinor, slong prime_idx);
+static bool spinor_norm_isom_fast(W64* norm, const spinor_t spinor, const isometry_t isom);
+
 W64 spinor_norm_isom(const spinor_t spinor, const isometry_t isom)
 {
   fmpz_mat_t mat_fmpz;
   fmpz_t denom_fmpz;
   W64 val;
+
+#ifndef DEBUG
+  if (spinor_norm_isom_fast(&val, spinor, isom))
+    return val;
+#endif // DEBUG
 
   fmpz_init_set_si(denom_fmpz, isom->denom);
   fmpz_mat_init_set_square_matrix(mat_fmpz, isom->s);
@@ -509,9 +517,165 @@ W64 spinor_norm_isom(const spinor_t spinor, const isometry_t isom)
   // This is not valid when p^2 || n
   //  assert(val==spinor_norm_cd_fmpz_mat(spinor, mat_fmpz, denom_fmpz));
 
+#ifdef DEBUG
+  {
+    W64 fast;
+    if (spinor_norm_isom_fast(&fast, spinor, isom))
+      assert(fast == val);
+  }
+#endif // DEBUG
+
   fmpz_mat_clear(mat_fmpz);
   fmpz_clear(denom_fmpz);
   return val;
+}
+
+// The spinor norm of an isometry s/denom which is integral at all the primes of
+// the spinor, as spinor_norm_lowest_terms finds it, in word arithmetic without
+// allocations. It is not used, and false is returned, at the prime 2 when the
+// sign on the deepest part of the radical at 2 is used or the radical modulo 2
+// is of dimension 3, and when the determinant cannot be read as below.
+// |x| as an unsigned word, also for INT64_MIN
+static inline ulong abs_ui(Z64 x)
+{
+  return (x < 0) ? (ulong)0 - (ulong)x : (ulong)x;
+}
+
+static bool spinor_norm_isom_fast(W64* norm, const spinor_t spinor, const isometry_t isom)
+{
+  // the determinant of s is +-denom^5, and its sign is read modulo this prime
+  const ulong big = (UWORD(1) << 61) - 1;
+  nmod_t q, p;
+  ulong mat_q[QF_RANK][QF_RANK], mat_p[QF_RANK][QF_RANK], rad_mat[QF_RANK][QF_RANK];
+  ulong coords[QF_RANK][QF_RANK], evs[64];
+  ulong det_q, d5, inv, x, c;
+  slong prime_idx, i, j, k, r, piv[QF_RANK];
+  bool neg;
+
+  if (spinor->num_primes == 0) {
+    *norm = 0;
+    return true;
+  }
+  if ((isom->denom == 0) || (spinor->num_primes > 64))
+    return false;
+  for (prime_idx = 0; prime_idx < spinor->num_primes; prime_idx++) {
+    p = spinor->primes[prime_idx];
+    r = nmod_mat_nrows(spinor->rads[prime_idx]);
+    if ((p.n == 4) && ((fmpz_mat_ncols(spinor->deep_2) != 0) || (r != 1)))
+      return false;
+    if (isom->denom % (Z64)spinor_prime(spinor, prime_idx) == 0)
+      return false;
+  }
+
+  // the sign of the determinant of s/denom
+  nmod_init(&q, big);
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      x = abs_ui(isom->s[i][j]) % big;
+      mat_q[i][j] = (isom->s[i][j] < 0) ? nmod_neg(x, q) : x;
+    }
+  det_q = 1;
+  for (j = 0; j < QF_RANK; j++) {
+    for (i = j; (i < QF_RANK) && (mat_q[i][j] == 0); i++);
+    if (i == QF_RANK) {
+      det_q = 0;
+      break;
+    }
+    if (i != j) {
+      for (k = 0; k < QF_RANK; k++) {
+	x = mat_q[i][k]; mat_q[i][k] = mat_q[j][k]; mat_q[j][k] = x;
+      }
+      det_q = nmod_neg(det_q, q);
+    }
+    det_q = nmod_mul(det_q, mat_q[j][j], q);
+    inv = n_invmod(mat_q[j][j], big);
+    for (i = j+1; i < QF_RANK; i++) {
+      c = nmod_mul(mat_q[i][j], inv, q);
+      for (k = j; k < QF_RANK; k++)
+	mat_q[i][k] = nmod_sub(mat_q[i][k], nmod_mul(c, mat_q[j][k], q), q);
+    }
+  }
+  x = abs_ui(isom->denom) % big;
+  if (isom->denom < 0)
+    x = nmod_neg(x, q);
+  d5 = nmod_pow_ui(x, QF_RANK, q);
+  if ((d5 == 0) || ((det_q != d5) && (det_q != nmod_neg(d5, q))))
+    return false;
+  neg = (det_q != d5);
+
+  for (prime_idx = 0; prime_idx < spinor->num_primes; prime_idx++) {
+    p = spinor->primes[prime_idx];
+    r = nmod_mat_nrows(spinor->rads[prime_idx]);
+    // s/denom modulo p, times -1 when its determinant is -1, so that it is in SO
+    x = abs_ui(isom->denom) % p.n;
+    inv = n_invmod(x, p.n);
+    if ((isom->denom < 0) != neg)
+      inv = nmod_neg(inv, p);
+    for (i = 0; i < QF_RANK; i++)
+      for (j = 0; j < QF_RANK; j++) {
+	x = abs_ui(isom->s[i][j]) % p.n;
+	if (isom->s[i][j] < 0)
+	  x = nmod_neg(x, p);
+	mat_p[i][j] = nmod_mul(x, inv, p);
+      }
+    // the images of the basis of the radical, rads * mat_p^t
+    for (i = 0; i < r; i++)
+      for (j = 0; j < QF_RANK; j++) {
+	c = 0;
+	for (k = 0; k < QF_RANK; k++)
+	  c = nmod_add(c, nmod_mul(nmod_mat_entry(spinor->rads[prime_idx], i, k), mat_p[j][k], p), p);
+	rad_mat[i][j] = c;
+      }
+    if (p.n == 4) {
+      // the radical modulo 2 is a line
+      j = spinor->pivots[prime_idx];
+      evs[prime_idx] = nmod_div(rad_mat[0][j], nmod_mat_entry(spinor->rads[prime_idx], 0, j), p);
+      assert((evs[prime_idx] == 1) || (evs[prime_idx] == p.n-1));
+      continue;
+    }
+    // The coordinates of the images in the basis of the radical, which is in
+    // reduced row echelon form, and the determinant of the isometry on it.
+    for (j = 0; j < r; j++) {
+      for (piv[j] = 0; (piv[j] < QF_RANK) && (nmod_mat_entry(spinor->rads[prime_idx], j, piv[j]) == 0); piv[j]++);
+      if (piv[j] == QF_RANK)
+	return false;
+      for (i = 0; i < r; i++)
+	coords[i][j] = rad_mat[i][piv[j]];
+    }
+    for (i = 0; i < r; i++)
+      for (k = 0; k < QF_RANK; k++) {
+	c = 0;
+	for (j = 0; j < r; j++)
+	  c = nmod_add(c, nmod_mul(coords[i][j], nmod_mat_entry(spinor->rads[prime_idx], j, k), p), p);
+	if (c != rad_mat[i][k])
+	  return false;
+      }
+    x = 1;
+    for (j = 0; j < r; j++) {
+      for (i = j; (i < r) && (coords[i][j] == 0); i++);
+      if (i == r)
+	return false;
+      if (i != j) {
+	for (k = 0; k < r; k++) {
+	  c = coords[i][k]; coords[i][k] = coords[j][k]; coords[j][k] = c;
+	}
+	x = nmod_neg(x, p);
+      }
+      x = nmod_mul(x, coords[j][j], p);
+      inv = n_invmod(coords[j][j], p.n);
+      for (i = j+1; i < r; i++) {
+	c = nmod_mul(coords[i][j], inv, p);
+	for (k = j; k < r; k++)
+	  coords[i][k] = nmod_sub(coords[i][k], nmod_mul(c, coords[j][k], p), p);
+      }
+    }
+    if ((x != 1) && (x != p.n-1))
+      return false;
+    evs[prime_idx] = x;
+  }
+
+  *norm = spinor_compute_vals(spinor, evs);
+  return true;
 }
 
 // The prime of the spinor at the given index. The modulus used for the prime 2 is 4.
