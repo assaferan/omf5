@@ -530,25 +530,27 @@ W64 spinor_norm_isom(const spinor_t spinor, const isometry_t isom)
   return val;
 }
 
-// The spinor norm of an isometry s/denom which is integral at all the primes of
-// the spinor, as spinor_norm_lowest_terms finds it, in word arithmetic without
-// allocations. It is not used, and false is returned, at the prime 2 when the
-// sign on the deepest part of the radical at 2 is used or the radical modulo 2
-// is of dimension 3, and when the determinant cannot be read as below.
+// The prime modulo which the sign of the determinant is read in spinor_norm_isom_fast. Its
+// residues fit in 31 bits, so that products of two fit in a word.
+#define DET_MOD UWORD(2147483647)
+
 // |x| as an unsigned word, also for INT64_MIN
 static inline ulong abs_ui(Z64 x)
 {
   return (x < 0) ? (ulong)0 - (ulong)x : (ulong)x;
 }
 
+// The spinor norm of an isometry s/denom which is integral at all the primes of
+// the spinor, as spinor_norm_lowest_terms finds it, in word arithmetic without
+// allocations. It is not used, and false is returned, at the prime 2 when the
+// sign on the deepest part of the radical at 2 is used or the radical modulo 2
+// is of dimension 3, and when the determinant cannot be read as below.
 static bool spinor_norm_isom_fast(W64* norm, const spinor_t spinor, const isometry_t isom)
 {
-  // the determinant of s is +-denom^5, and its sign is read modulo this prime
-  const ulong big = (UWORD(1) << 61) - 1;
-  nmod_t q, p;
+  nmod_t p;
   ulong mat_q[QF_RANK][QF_RANK], mat_p[QF_RANK][QF_RANK], rad_mat[QF_RANK][QF_RANK];
   ulong coords[QF_RANK][QF_RANK], evs[64];
-  ulong det_q, d5, inv, x, c;
+  ulong prod_piv, scale, d5, inv, x, c;
   slong prime_idx, i, j, k, r, piv[QF_RANK];
   bool neg;
 
@@ -567,41 +569,46 @@ static bool spinor_norm_isom_fast(W64* norm, const spinor_t spinor, const isomet
       return false;
   }
 
-  // the sign of the determinant of s/denom
-  nmod_init(&q, big);
+  // The sign of the determinant of s/denom, from that of s modulo the prime DET_MOD by
+  // elimination without division: each step multiplies the rows below the pivot by it, so the
+  // product of the pivots is det(s) times the product of the powers of the pivots it records.
   for (i = 0; i < QF_RANK; i++)
     for (j = 0; j < QF_RANK; j++) {
-      x = abs_ui(isom->s[i][j]) % big;
-      mat_q[i][j] = (isom->s[i][j] < 0) ? nmod_neg(x, q) : x;
+      x = abs_ui(isom->s[i][j]) % DET_MOD;
+      mat_q[i][j] = ((isom->s[i][j] < 0) && (x != 0)) ? DET_MOD - x : x;
     }
-  det_q = 1;
+  prod_piv = 1;
+  scale = 1;
   for (j = 0; j < QF_RANK; j++) {
     for (i = j; (i < QF_RANK) && (mat_q[i][j] == 0); i++);
-    if (i == QF_RANK) {
-      det_q = 0;
-      break;
-    }
+    if (i == QF_RANK)
+      return false;
     if (i != j) {
       for (k = 0; k < QF_RANK; k++) {
 	x = mat_q[i][k]; mat_q[i][k] = mat_q[j][k]; mat_q[j][k] = x;
       }
-      det_q = nmod_neg(det_q, q);
+      scale = (DET_MOD - scale) % DET_MOD;
     }
-    det_q = nmod_mul(det_q, mat_q[j][j], q);
-    inv = n_invmod(mat_q[j][j], big);
+    prod_piv = (prod_piv * mat_q[j][j]) % DET_MOD;
     for (i = j+1; i < QF_RANK; i++) {
-      c = nmod_mul(mat_q[i][j], inv, q);
+      c = mat_q[i][j];
+      scale = (scale * mat_q[j][j]) % DET_MOD;
       for (k = j; k < QF_RANK; k++)
-	mat_q[i][k] = nmod_sub(mat_q[i][k], nmod_mul(c, mat_q[j][k], q), q);
+	mat_q[i][k] = ((mat_q[j][j] * mat_q[i][k]) % DET_MOD + DET_MOD
+		       - (c * mat_q[j][k]) % DET_MOD) % DET_MOD;
     }
   }
-  x = abs_ui(isom->denom) % big;
-  if (isom->denom < 0)
-    x = nmod_neg(x, q);
-  d5 = nmod_pow_ui(x, QF_RANK, q);
-  if ((d5 == 0) || ((det_q != d5) && (det_q != nmod_neg(d5, q))))
+  // prod_piv = det(s) scale, and det(s) = +-denom^5
+  x = abs_ui(isom->denom) % DET_MOD;
+  if ((isom->denom < 0) && (x != 0))
+    x = DET_MOD - x;
+  d5 = x;
+  for (i = 1; i < QF_RANK; i++)
+    d5 = (d5 * x) % DET_MOD;
+  d5 = (d5 * scale) % DET_MOD;
+  if ((d5 == 0) || ((prod_piv != d5) && (prod_piv != DET_MOD - d5)))
     return false;
-  neg = (det_q != d5);
+  neg = (prod_piv != d5);
 
   for (prime_idx = 0; prime_idx < spinor->num_primes; prime_idx++) {
     p = spinor->primes[prime_idx];
@@ -611,20 +618,28 @@ static bool spinor_norm_isom_fast(W64* norm, const spinor_t spinor, const isomet
     inv = n_invmod(x, p.n);
     if ((isom->denom < 0) != neg)
       inv = nmod_neg(inv, p);
+    // s modulo p, reduced with the precomputed inverse of p rather than by division
     for (i = 0; i < QF_RANK; i++)
       for (j = 0; j < QF_RANK; j++) {
-	x = abs_ui(isom->s[i][j]) % p.n;
-	if (isom->s[i][j] < 0)
-	  x = nmod_neg(x, p);
-	mat_p[i][j] = nmod_mul(x, inv, p);
+	NMOD_RED(x, abs_ui(isom->s[i][j]), p);
+	mat_p[i][j] = ((isom->s[i][j] < 0) && (x != 0)) ? p.n - x : x;
       }
-    // the images of the basis of the radical, rads * mat_p^t
+    // the images of the basis of the radical, rads * mat_p^t, times inv; a sum of QF_RANK
+    // products of residues fits in a word when p < 2^30, and is reduced once
     for (i = 0; i < r; i++)
       for (j = 0; j < QF_RANK; j++) {
-	c = 0;
-	for (k = 0; k < QF_RANK; k++)
-	  c = nmod_add(c, nmod_mul(nmod_mat_entry(spinor->rads[prime_idx], i, k), mat_p[j][k], p), p);
-	rad_mat[i][j] = c;
+	if (p.n < (UWORD(1) << 30)) {
+	  c = 0;
+	  for (k = 0; k < QF_RANK; k++)
+	    c += nmod_mat_entry(spinor->rads[prime_idx], i, k) * mat_p[j][k];
+	  NMOD_RED(c, c, p);
+	}
+	else {
+	  c = 0;
+	  for (k = 0; k < QF_RANK; k++)
+	    c = nmod_add(c, nmod_mul(nmod_mat_entry(spinor->rads[prime_idx], i, k), mat_p[j][k], p), p);
+	}
+	rad_mat[i][j] = nmod_mul(c, inv, p);
       }
     if (p.n == 4) {
       // the radical modulo 2 is a line
@@ -662,7 +677,9 @@ static bool spinor_norm_isom_fast(W64* norm, const spinor_t spinor, const isomet
 	x = nmod_neg(x, p);
       }
       x = nmod_mul(x, coords[j][j], p);
-      inv = n_invmod(coords[j][j], p.n);
+      // the radical is usually a line, with no rows below the pivot
+      if (j+1 < r)
+	inv = n_invmod(coords[j][j], p.n);
       for (i = j+1; i < r; i++) {
 	c = nmod_mul(coords[i][j], inv, p);
 	for (k = j; k < r; k++)
