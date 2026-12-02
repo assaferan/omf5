@@ -179,6 +179,146 @@ int process_isotropic_vector_nbr_data_all_conductors(nbr_data_t nbr_man, W64* sp
   return 0;
 }
 
+// The inverses mod p of 0 < a < p (and 0 at a = 0), for the last prime p asked, when the lines mod p fit in a
+// word as the keys of line_key (p^QF_RANK < 2^64, that is p <= 7131), and NULL otherwise.
+static const Z64* inverses_mod_p(Z64 p)
+{
+  static Z64* inv = NULL;
+  static Z64 inv_p = 0;
+  W64 pk;
+  Z64 a;
+  int k;
+  bool fits;
+
+  if (p == inv_p)
+    return inv;
+  free(inv);
+  inv = NULL;
+  inv_p = p;
+  pk = 1;
+  fits = (p >= 2);
+  for (k = 0; fits && (k < QF_RANK); k++)
+    fits = !__builtin_mul_overflow(pk, (W64)p, &pk);
+  if (!fits)
+    return NULL;
+  inv = (Z64*)malloc(p * sizeof(Z64));
+  inv[0] = 0;
+  if (p > 1)
+    inv[1] = 1;
+  // p = (p / a) a + p % a
+  for (a = 2; a < p; a++)
+    inv[a] = (p - ((p / a) * inv[p % a]) % p) % p;
+  return inv;
+}
+
+// The line of v A mod p, for v with coordinates in [0, p), as the integer sum_k w_k p^(QF_RANK - 1 - k), where w
+// is the vector of the line whose first nonzero coordinate is 1 (normalize_mod_p): two lines compare as these
+// vectors do under vector_cmp. inv is inverses_mod_p(p).
+static inline W64 line_key(const vector_t v, const square_matrix_t A, Z64 p, const Z64* inv)
+{
+  Z64 w[QF_RANK];
+  Z64 c;
+  W64 key;
+  int i, k;
+
+  for (k = 0; k < QF_RANK; k++) {
+    w[k] = 0;
+    for (i = 0; i < QF_RANK; i++)
+      w[k] += v[i] * A[i][k];
+    w[k] %= p;
+    if (w[k] < 0)
+      w[k] += p;
+  }
+  for (k = 0; (k < QF_RANK) && (w[k] == 0); k++);
+  assert(k < QF_RANK);
+  c = inv[w[k]];
+  assert((c * w[k]) % p == 1);
+  key = 1;
+  for (k++; k < QF_RANK; k++)
+    key = key * (W64)p + (W64)((w[k] * c) % p);
+  return key;
+}
+
+// The orbit of the line of nbr_man->iso_vec under the automorphisms nbr_man->auts, whose lines are ordered by
+// their vectors whose first nonzero coordinate is 1, under vector_cmp. Sets nbr_man->iso_vec to that vector of
+// its line. Returns 0 when another line of the orbit is less than that of nbr_man->iso_vec, and the size of the
+// orbit otherwise. Then, unless orbit_aut is NULL, orbit_aut[j] is the index in nbr_man->auts of an automorphism
+// taking the line of nbr_man->iso_vec to the j-th line of the orbit, in the order found, and -1 for the
+// identity at j = 0.
+static slong nbr_aut_orbit(neighbor_manager_t nbr_man, slong* orbit_aut)
+{
+  const Z64* inv;
+  Z64 p;
+  W64 key, key0;
+  W64* orbit_key;
+  vector_t* orbit;
+  vector_t g_vec;
+  slong i, j, orb_size, stab_size;
+  int vec_cmp;
+
+  p = nbr_man->p;
+  vector_mod_p(nbr_man->iso_vec, p);
+  normalize_mod_p(nbr_man->iso_vec, p);
+
+  inv = inverses_mod_p(p);
+  stab_size = 0;
+  orb_size = 1;
+  if (inv != NULL) {
+    key0 = 0;
+    for (j = 0; j < QF_RANK; j++)
+      key0 = key0 * (W64)p + (W64)(nbr_man->iso_vec[j]);
+    orbit_key = (orbit_aut == NULL) ? NULL : (W64*)malloc(nbr_man->num_auts * sizeof(W64));
+    for (i = 0; i < nbr_man->num_auts; i++) {
+      key = line_key(nbr_man->iso_vec, nbr_man->auts[i], p, inv);
+      if (key < key0) {
+	free(orbit_key);
+	return 0;
+      }
+      if (key == key0)
+	stab_size++;
+      else if (orbit_key != NULL) {
+	for (j = 1; (j < orb_size) && (orbit_key[j] != key); j++);
+	if (j == orb_size) {
+	  orbit_key[orb_size] = key;
+	  orbit_aut[orb_size] = i;
+	  orb_size++;
+	}
+      }
+    }
+    free(orbit_key);
+  }
+  else {
+    orbit = (orbit_aut == NULL) ? NULL : (vector_t*)malloc(nbr_man->num_auts * sizeof(vector_t));
+    for (i = 0; i < nbr_man->num_auts; i++) {
+      square_matrix_mul_vec_left(g_vec, nbr_man->iso_vec, nbr_man->auts[i]);
+      vector_mod_p(g_vec, p);
+      normalize_mod_p(g_vec, p);
+      vec_cmp = vector_cmp(g_vec, nbr_man->iso_vec);
+      if (vec_cmp < 0) {
+	free(orbit);
+	return 0;
+      }
+      if (vec_cmp == 0)
+	stab_size++;
+      else if (orbit != NULL) {
+	for (j = 1; (j < orb_size) && (vector_cmp(g_vec, orbit[j]) != 0); j++);
+	if (j == orb_size) {
+	  vector_set(orbit[orb_size], g_vec);
+	  orbit_aut[orb_size] = i;
+	  orb_size++;
+	}
+      }
+    }
+    free(orbit);
+  }
+  assert(stab_size > 0);
+  if (orbit_aut != NULL) {
+    orbit_aut[0] = -1;
+    assert(orb_size == nbr_man->num_auts / stab_size);
+  }
+  return nbr_man->num_auts / stab_size;
+}
+
 /* update Hecke column (and timings for profiling) given a single isotropic vector,
    using neighbor_manager type as a neighbor manager - for all conductors at once.
    Data is stored bit-sliced in spin_vals */
@@ -193,83 +333,48 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
   isometry_t s_nbr, s_inv;
   isometry_t hash_isom;
   bool non_singular;
-  int vec_cmp;
-  slong orb_size, stab_size;
-  isometry_t* orbit_isom;
+  slong orb_size;
   slong* orbit_aut;
-  vector_t* orbit;
-  bool found;
   W64 spinorm;
-  vector_t g_vec;
 #ifdef DEBUG_LEVEL_FULL
+  isometry_t* orbit_isom;
   isometry_t* orbit_isom_orig;
   square_matrix_t aut_tr;
-
-  orbit_isom_orig = (isometry_t*)malloc(nbr_man->num_auts * sizeof(isometry_t));
-  isometry_init(orbit_isom_orig[0]);
 #endif // DEBUG_LEVEL_FULL
 
   cputime = clock();
   
   assert(genus->genus_reps->num_stored > gen_idx);
 
-  orbit = (vector_t*)malloc(nbr_man->num_auts * sizeof(vector_t));
-  orbit_isom = (isometry_t*)malloc(nbr_man->num_auts * sizeof(isometry_t));
-  isometry_init(orbit_isom[0]);
-  // the index in nbr_man->conj_auts of orbit_isom[j], and -1 for the identity
+  // orbit_aut[j] is the index in nbr_man->conj_auts of an automorphism taking the line of the isotropic vector to
+  // the j-th line of its orbit, and -1 for the identity
   orbit_aut = (slong*)malloc(nbr_man->num_auts * sizeof(slong));
-  orbit_aut[0] = -1;
-
-  // right now we grow the orbit. Could also compute on the fly and in the end divide by the stabilizer's size
-  // weird that it isn't already reduced?
-  vector_mod_p(nbr_man->iso_vec, nbr_man->p);
-  // this might be unnecessary, but we want to be on the safe side for now
-  normalize_mod_p(nbr_man->iso_vec, nbr_man->p);
-  vector_set(orbit[0], nbr_man->iso_vec);
-  // Applying the automorphism group to the isotropic vector
-  stab_size = 0;
-  orb_size = 1;
-  for (i = 0; i < nbr_man->num_auts; i++) {
-    square_matrix_mul_vec_left(g_vec, nbr_man->iso_vec, nbr_man->auts[i]);
-    vector_mod_p(g_vec, nbr_man->p);
-    normalize_mod_p(g_vec, nbr_man->p);
-    vec_cmp = vector_cmp(g_vec, nbr_man->iso_vec);
-    if (vec_cmp < 0) {
-      free(orbit);
-      free(orbit_isom);
-      free(orbit_aut);
-      return 0;
-    }
-    if (vec_cmp == 0)
-      stab_size++;
-    if (vec_cmp > 0) {
-      found = false;
-      for (j = 0; j < orb_size; j++)
-	if (vector_cmp(g_vec, orbit[j]) == 0) {
-	  found = true;
-	  break;
-	}
-      if (!found) {
-	vector_set(orbit[orb_size], g_vec);
-#ifdef DEBUG_LEVEL_FULL
-	square_matrix_transpose(aut_tr, nbr_man->auts[i]);
-	isometry_init_set_square_matrix(orbit_isom_orig[orb_size], aut_tr, 1);
-#endif // DEBUG_LEVEL_FULL
-	isometry_init_set(orbit_isom[orb_size], nbr_man->conj_auts[i]);
-	orbit_aut[orb_size] = i;
-	orb_size++;
-      }
-    }
+  orb_size = nbr_aut_orbit(nbr_man, orbit_aut);
+  if (orb_size == 0) {
+    free(orbit_aut);
+    return 0;
   }
-  assert(orb_size == nbr_man->num_auts / stab_size);
-  (void)stab_size; // only used in the assertion
+
+#ifdef DEBUG_LEVEL_FULL
+  orbit_isom = (isometry_t*)malloc(nbr_man->num_auts * sizeof(isometry_t));
+  orbit_isom_orig = (isometry_t*)malloc(nbr_man->num_auts * sizeof(isometry_t));
+  isometry_init(orbit_isom[0]);
+  isometry_init(orbit_isom_orig[0]);
+  for (j = 1; j < orb_size; j++) {
+    square_matrix_transpose(aut_tr, nbr_man->auts[orbit_aut[j]]);
+    isometry_init_set_square_matrix(orbit_isom_orig[j], aut_tr, 1);
+    isometry_init_set(orbit_isom[j], nbr_man->conj_auts[orbit_aut[j]]);
+  }
+#endif // DEBUG_LEVEL_FULL
   
   non_singular = nbr_process_build_nb_and_isom(nbr, s_nbr, nbr_man);
 
   if (!non_singular) {
-    free(orbit);
-    free(orbit_isom);
     free(orbit_aut);
+#ifdef DEBUG_LEVEL_FULL
+    free(orbit_isom);
+    free(orbit_isom_orig);
+#endif // DEBUG_LEVEL_FULL
     return 0;
   }
 
@@ -349,10 +454,9 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
 
   square_matrix_clear(nbr);
 
-  free(orbit);
-  free(orbit_isom);
   free(orbit_aut);
 #ifdef DEBUG_LEVEL_FULL
+  free(orbit_isom);
   free(orbit_isom_orig);
 #endif // DEBUG_LEVEL_FULL
 
@@ -372,27 +476,11 @@ int process_isotropic_vector(neighbor_manager_t nbr_man, slong* T, const genus_t
   clock_t cputime;
   square_matrix_t nbr;
   bool non_singular;
-  vector_t g_vec;
-  int vec_cmp;
-  slong orbit_size, stab_size;
+  slong orbit_size;
 
-  // weird that it isn't already reduced?
-  vector_mod_p(nbr_man->iso_vec, nbr_man->p);
-  // this might be unnecessary, but we want to be on the safe side for now
-  normalize_mod_p(nbr_man->iso_vec, nbr_man->p);
-  // Applying the automorphism group to the isotropic vector
-  stab_size = 0;
-  for (i = 0; i < nbr_man->num_auts; i++) {
-    square_matrix_mul_vec_left(g_vec, nbr_man->iso_vec, nbr_man->auts[i]);
-    vector_mod_p(g_vec, nbr_man->p);
-    normalize_mod_p(g_vec, nbr_man->p);
-    vec_cmp = vector_cmp(g_vec, nbr_man->iso_vec);
-    if (vec_cmp < 0)
-      return 0;
-    if (vec_cmp == 0)
-      stab_size++;
-  }
-  orbit_size = nbr_man->num_auts / stab_size;
+  orbit_size = nbr_aut_orbit(nbr_man, NULL);
+  if (orbit_size == 0)
+    return 0;
   
   non_singular = nbr_process_build_nb(nbr, nbr_man);
   if (!non_singular)
