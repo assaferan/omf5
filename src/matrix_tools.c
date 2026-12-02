@@ -278,11 +278,23 @@ matrix_TYP* minkowski_reduce(matrix_TYP* Q)
   return red2;
 }
 
-void adjugate(square_matrix_t b, const square_matrix_t a, int dim)
+// The arithmetic is modulo 2^64, as greedy may overflow (its callers check its result).
+void adjugate(square_matrix_t b_out, const square_matrix_t a_in, int dim)
 {
   // We will use this only for dim <= 4
   // and we write it down explicitly for each case
   // !! TODO - This is not the most effective way to do this
+  W64 a[4][4], b[4][4] = {{0}};
+  int i, j;
+
+  if ((dim < 1) || (dim > 4)) {
+    printf("Error! Trying to find adjugate of matrix of size %d!\n", dim);
+    return;
+  }
+
+  for (i = 0; i < dim; i++)
+    for (j = 0; j < dim; j++)
+      a[i][j] = (W64)a_in[i][j];
   
   switch(dim) {
   case 1:
@@ -355,9 +367,12 @@ void adjugate(square_matrix_t b, const square_matrix_t a, int dim)
     b[3][3] -= a[0][1]*(a[1][0]*a[2][2]-a[1][2]*a[2][0]);
     b[3][3] += a[0][2]*(a[1][0]*a[2][1]-a[1][1]*a[2][0]);
     break;
-  default:
-    printf("Error! Trying to find adjugate of matrix of size %d!\n", dim);
   }
+
+  // all of b, with 0 beyond dim, which tells the compiler that what is read of b_out is set
+  for (i = 0; i < 4; i++)
+    for (j = 0; j < 4; j++)
+      b_out[i][j] = (Z64)b[i][j];
 
   return;
 }
@@ -413,11 +428,11 @@ Z64 vec_len(const vector_t x, const square_matrix_t q, int dim)
 // The candidates x of find_x_closest with the coordinates of index at least k still to be chosen, the
 // earlier ones in x and partial = Q(x) restricted to the chosen coordinates and the last one, which is
 // -1. The candidates are visited in the order of the mixed radix number with the coordinate 0 the most
-// significant, and the first one of smallest norm is kept.
+// significant, and the first one of smallest norm is kept. The arithmetic is modulo 2^64.
 static void find_x_closest_from(vector_t x_closest, Z64* min_dist, vector_t x, int k, Z64 partial,
 				const vector_t x_min, const vector_t x_max, int dim, const square_matrix_t q)
 {
-  Z64 lin, t;
+  W64 lin, t, c, num;
   int i;
 
   // dim is at most QF_RANK; the second bound tells the compiler so
@@ -431,35 +446,50 @@ static void find_x_closest_from(vector_t x_closest, Z64* min_dist, vector_t x, i
   }
 
   // Q(x) gains q[k][k] t^2 + 2 t lin when the coordinate k is t
-  lin = -q[k][dim-1];
+  lin = -(W64)q[k][dim-1];
   for (i = 0; i < k; i++)
-    lin += q[i][k] * x[i];
-  for (t = x_min[k]; t <= x_max[k]; t++) {
-    x[k] = t;
-    find_x_closest_from(x_closest, min_dist, x, k+1, partial + t * (q[k][k] * t + 2 * lin),
+    lin += (W64)q[i][k] * (W64)x[i];
+  // x_min[k] <= x_max[k], at most 2 apart (find_x_closest)
+  num = (W64)x_max[k] - (W64)x_min[k];
+  for (c = 0; c <= num; c++) {
+    t = (W64)x_min[k] + c;
+    x[k] = (Z64)t;
+    find_x_closest_from(x_closest, min_dist, x, k+1, (Z64)((W64)partial + t * ((W64)q[k][k] * t + 2 * lin)),
 			x_min, x_max, dim, q);
   }
 
   return;
 }
 
-void find_x_closest(vector_t x_closest, const vector_t y_int, const vector_t voronoi, Z64 det, int dim, const square_matrix_t q)
+/* Sets x_closest to the vector of the candidates within voronoi[i] of y_int[i] / det, det > 0, in each
+   coordinate i < dim-1, at which Q is the smallest. The arithmetic is modulo 2^64. When it overflows,
+   the bounds of a coordinate may be more than 2 voronoi[i] apart, or in the wrong order: then this
+   returns false and sets x_closest to 0. */
+bool find_x_closest(vector_t x_closest, const vector_t y_int, const vector_t voronoi, Z64 det, int dim,
+		    const square_matrix_t q)
 {
   vector_t x, x_min, x_max;
   int i;
-  Z64 min_dist, tmp;
+  Z64 min_dist;
+  W64 tmp;
+
+  for (i = 0; i < dim-1; i++)
+    x_closest[i] = 0;
 
   for ( i = 0; i < dim-1; i++) {
-    tmp =  y_int[i] - det*voronoi[i];
-    x_min[i] = ((tmp >= 0) ? tmp+det-1 : tmp)/det;
+    tmp = (W64)y_int[i] - (W64)det*(W64)voronoi[i];
+    x_min[i] = (((Z64)tmp >= 0) ? (Z64)(tmp+(W64)det-1) : (Z64)tmp)/det;
   }
   for ( i = 0; i < dim-1; i++) {
-    tmp =  y_int[i] + det*voronoi[i];
-    x_max[i] = ((tmp >= 0) ? tmp : tmp-det+1)/det;
+    tmp = (W64)y_int[i] + (W64)det*(W64)voronoi[i];
+    x_max[i] = (((Z64)tmp >= 0) ? (Z64)tmp : (Z64)(tmp-(W64)det+1))/det;
   }
+  for (i = 0; i < dim-1; i++)
+    if ((W64)x_max[i] - (W64)x_min[i] > 2*(W64)voronoi[i])
+      return false;
 
   // This should be infinity
-  min_dist = INT_MAX;
+  min_dist = INT64_MAX;
   find_x_closest_from(x_closest, &min_dist, x, 0, q[dim-1][dim-1], x_min, x_max, dim, q);
 
 #ifdef DEBUG_LEVEL_FULL
@@ -469,12 +499,13 @@ void find_x_closest(vector_t x_closest, const vector_t y_int, const vector_t vor
   printf("\n");
 #endif // DEBUG_LEVEL_FULL
 
-  return;
+  return true;
 }
 
+// The arithmetic of this and of update_gram_closest is modulo 2^64, as greedy may overflow.
 void update_isom_closest(isometry_t iso, const vector_t x_closest, int dim)
 {
-  vector_t iso_x;
+  W64 iso_x[QF_RANK];
   int i,j;
   
   // here xq is actually iso*x
@@ -482,17 +513,17 @@ void update_isom_closest(isometry_t iso, const vector_t x_closest, int dim)
   for (i = 0; i < QF_RANK; i++) {
     iso_x[i] = 0;
     for (j = 0; j < QF_RANK; j++) {
-      iso_x[i] += x_closest[j]*iso->s[i][j];
+      iso_x[i] += (W64)x_closest[j]*(W64)iso->s[i][j];
     }
   }
   
   for (i = 0; i < QF_RANK; i++) {
-    iso->s[i][dim-1] -= iso_x[i];
+    iso->s[i][dim-1] = (Z64)((W64)iso->s[i][dim-1] - iso_x[i]);
   }
 
   for (i = 0; i < dim - 1; i++) {
    for (j = 0; j < QF_RANK; j++) {
-      iso->s_inv[i][j] += x_closest[i]*iso->s_inv[dim-1][j];
+      iso->s_inv[i][j] = (Z64)((W64)iso->s_inv[i][j] + (W64)x_closest[i]*(W64)iso->s_inv[dim-1][j]);
     }
   }
 
@@ -507,21 +538,26 @@ void update_gram_closest(square_matrix_t q, const vector_t x_closest, int dim)
   square_matrix_mul_vec_left(xq, x_closest, q);
   
   for (i = 0; i < QF_RANK; i++) {
-    q[i][dim-1] -= xq[i];
+    q[i][dim-1] = (Z64)((W64)q[i][dim-1] - (W64)xq[i]);
   }
 
   for (i = 0; i < QF_RANK; i++) {
-    q[dim-1][i] -= xq[i];
+    q[dim-1][i] = (Z64)((W64)q[dim-1][i] - (W64)xq[i]);
   }
 
   for (i = 0; i < QF_RANK; i++)
-    q[dim-1][dim-1] += x_closest[i] * xq[i];
+    q[dim-1][dim-1] = (Z64)((W64)q[dim-1][dim-1] + (W64)x_closest[i] * (W64)xq[i]);
   
   return;
 }
 
+/* Replaces the vector dim-1 of the basis by its difference with a closest vector of the lattice of the
+   first dim-1, and updates q and iso. The arithmetic is modulo 2^64, as greedy may overflow, and its
+   callers check its result. Returns false, and leaves q and iso as they are, when it finds that it
+   has overflowed: the determinant of the first dim-1 vectors is not positive, or the candidates of
+   find_x_closest are not those of a closest vector. */
 // right now using integer arithmetic. Should probably run faster with floating point arithmetic
-void closest_lattice_vector(square_matrix_t q, isometry_t iso, int dim)
+bool closest_lattice_vector(square_matrix_t q, isometry_t iso, int dim)
 {
   square_matrix_t H_int;
 
@@ -555,7 +591,8 @@ void closest_lattice_vector(square_matrix_t q, isometry_t iso, int dim)
 #pragma GCC diagnostic pop
 #endif
   vector_t v_int;
-  Z64 tmp, det;
+  W64 sum;
+  Z64 det;
 
 #ifdef DEBUG_LEVEL_FULL
   printf("finding closest_lattice_vector with gram:\n");
@@ -584,9 +621,12 @@ void closest_lattice_vector(square_matrix_t q, isometry_t iso, int dim)
     y_int[i] = 0;
   y_int[dim-1] = 0;
 
-  for (i = 0; i < dim-1; i++)
+  for (i = 0; i < dim-1; i++) {
+    sum = 0;
     for (j = 0; j < dim-1; j++)
-      y_int[i] += H_int[i][j] * v_int[j];
+      sum += (W64)H_int[i][j] * (W64)v_int[j];
+    y_int[i] = (Z64)sum;
+  }
 
 #ifdef DEBUG_LEVEL_FULL
   printf("y_int = \n");
@@ -598,14 +638,19 @@ void closest_lattice_vector(square_matrix_t q, isometry_t iso, int dim)
   voronoi_bounds(voronoi, dim-1);
   voronoi[dim-1] = 0;
   
-  det = 0;
-  for (i = 0; i < dim - 1; i++) {
-    tmp = H_int[0][i];
-    det += tmp*q[i][0];
-  }
-  det = llabs(det);
+  sum = 0;
+  for (i = 0; i < dim - 1; i++)
+    sum += (W64)H_int[0][i] * (W64)q[i][0];
+  det = (Z64)sum;
+  // the first dim-1 vectors span a positive definite lattice, so det > 0 unless the arithmetic has
+  // overflowed (and -INT64_MIN is not a Z64)
+  if (det < 0)
+    det = (Z64)(-sum);
+  if (det <= 0)
+    return false;
 
-  find_x_closest(x_closest, y_int, voronoi, det, dim, q);
+  if (!find_x_closest(x_closest, y_int, voronoi, det, dim, q))
+    return false;
   
   for (i = dim-1; i < QF_RANK; i++)
     x_closest[i] = 0;
@@ -614,7 +659,7 @@ void closest_lattice_vector(square_matrix_t q, isometry_t iso, int dim)
 
   update_gram_closest(q, x_closest, dim);
   
-  return;
+  return true;
 }
 
 void _swap(int* pos, int i, int j)
@@ -806,7 +851,7 @@ void update_gram_perm(square_matrix_t gram, const int* perm, int dim)
 static long greedy_passes_left = -1;
 #define GREEDY_MAX_PASSES 100000
 
-void greedy(square_matrix_t gram, isometry_t s, int dim)
+bool greedy(square_matrix_t gram, isometry_t s, int dim)
 {
   int perm_norm[QF_RANK];
   int perm[QF_RANK];
@@ -824,7 +869,7 @@ void greedy(square_matrix_t gram, isometry_t s, int dim)
   square_matrix_set(q0, gram);
 #endif // DEBUG_LEVEL_FULL
     
-  if (dim == 1) return;
+  if (dim == 1) return true;
 
   do {
     // the bound of greedy_checked: stop, with gram and s consistent, as each pass changes both
@@ -902,7 +947,8 @@ void greedy(square_matrix_t gram, isometry_t s, int dim)
     isometry_init_set(s_copy, s);
 #endif // DEBUG_LEVEL_FULL
     
-    greedy(gram, s, dim-1);
+    if (!greedy(gram, s, dim-1))
+      return false;
 
 #ifdef DEBUG_LEVEL_FULL
     isometry_init(iso);
@@ -929,7 +975,8 @@ void greedy(square_matrix_t gram, isometry_t s, int dim)
     // This transformation already happens inside greedy(dim-1)
     //     gram = iso.transform(gram);
     
-    closest_lattice_vector(gram, s, dim);
+    if (!closest_lattice_vector(gram, s, dim))
+      return false;
 
 #ifdef DEBUG_LEVEL_FULL
     isometry_inv(s0_inv, s0);
@@ -939,7 +986,7 @@ void greedy(square_matrix_t gram, isometry_t s, int dim)
     
   } while (gram[dim-1][dim-1] < gram[dim-2][dim-2]);
   
-  return;
+  return true;
 
 }
 
@@ -995,7 +1042,7 @@ static bool fmpz_mat_greedy(fmpz_mat_t red, fmpz_mat_t t)
   fmpz_mat_t greedy_red, s_mat;
   fmpz_t red_max, greedy_max;
   slong i, j;
-  bool is_replaced;
+  bool is_done, is_replaced;
 
   for (i = 0; i < QF_RANK; i++)
     for (j = 0; j < QF_RANK; j++)
@@ -1009,15 +1056,15 @@ static bool fmpz_mat_greedy(fmpz_mat_t red, fmpz_mat_t t)
   square_matrix_set_fmpz_mat(red_sq, red);
   isometry_init(s);
 
-  greedy(red_sq, s, QF_RANK);
+  is_done = greedy(red_sq, s, QF_RANK);
 
   fmpz_mat_init_set_square_matrix(greedy_red, red_sq);
   fmpz_mat_init_set_square_matrix(s_mat, s->s);
   fmpz_mat_max_diag(red_max, red);
   fmpz_mat_max_diag(greedy_max, greedy_red);
 
-  // greedy does not check its arithmetic, so its result is checked here
-  is_replaced = (s->denom == 1) && fmpz_mat_is_gram_in_basis(greedy_red, s_mat, red)
+  // greedy checks its arithmetic only in part, so its result is checked here
+  is_replaced = is_done && (s->denom == 1) && fmpz_mat_is_gram_in_basis(greedy_red, s_mat, red)
     && (fmpz_cmp(greedy_max, red_max) <= 0);
 
   if (is_replaced) {
@@ -1417,8 +1464,7 @@ bool greedy_reduce_try(square_matrix_t gram)
   isometry_init(s0);
 
   greedy_passes_left = GREEDY_MAX_PASSES;
-  greedy(gram, s, QF_RANK);
-  is_done = (greedy_passes_left != 0);
+  is_done = greedy(gram, s, QF_RANK) && (greedy_passes_left != 0);
   greedy_passes_left = -1;
   is_done = is_done && greedy_is_valid(gram0, s0, gram, s) && !square_matrix_is_far_from_reduced(gram);
   if (!is_done)
@@ -1443,8 +1489,7 @@ void greedy_checked(square_matrix_t gram, isometry_t s)
   isometry_init_set(s0, s);
 
   greedy_passes_left = GREEDY_MAX_PASSES;
-  greedy(gram, s, QF_RANK);
-  is_done = (greedy_passes_left != 0);
+  is_done = greedy(gram, s, QF_RANK) && (greedy_passes_left != 0);
   greedy_passes_left = -1;
   if (is_done && greedy_is_valid(gram0, s0, gram, s) && !square_matrix_is_far_from_reduced(gram))
     return;
@@ -1477,8 +1522,7 @@ void greedy_checked(square_matrix_t gram, isometry_t s)
     square_matrix_set(gram0, gram);
     isometry_init_set(s0, s);
     greedy_passes_left = GREEDY_MAX_PASSES;
-    greedy(gram, s, QF_RANK);
-    is_done = (greedy_passes_left != 0);
+    is_done = greedy(gram, s, QF_RANK) && (greedy_passes_left != 0);
     greedy_passes_left = -1;
     fits = is_done && greedy_is_valid(gram0, s0, gram, s);
   }
