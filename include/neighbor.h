@@ -23,6 +23,9 @@ typedef struct {
   isometry_t* conj_auts;
   slong num_auts;
   slong aut_cache_gen; // the automorphisms are those of this generation of the cache in neighbor.c
+  // room for the orbit of a line under the automorphisms (hecke.c), num_auts entries each
+  slong* orbit_aut;
+  W64* orbit_key;
 } neighbor_manager;
 
 typedef neighbor_manager neighbor_manager_t[1];
