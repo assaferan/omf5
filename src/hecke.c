@@ -122,7 +122,8 @@ int process_isotropic_vector_nbr_data_all_conductors(nbr_data_t nbr_man, W64* sp
   
   nbr_data_build_neighbor(nbr_fmpz, nbr_isom, nbr_man);
   square_matrix_set_fmpz_mat(nbr, nbr_fmpz);
-  isometry_init_set_fmpz_mat(s_nbr, nbr_isom, (slong)FQ_NMOD_CTX_PRIME_UI(nbr_man->GF));
+  // s_nbr is only composed and read by spinor_norm_isom below
+  isometry_init_set_fmpz_mat_no_inv(s_nbr, nbr_isom, (slong)FQ_NMOD_CTX_PRIME_UI(nbr_man->GF));
   assert(gen_idx < genus->genus_reps->num_stored);
 #ifdef DEBUG_LEVEL_FULL
   assert(isometry_is_isom(s_nbr, genus->genus_reps->keys[gen_idx], nbr));
@@ -400,6 +401,8 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
 			  genus->genus_reps->keys[gen_idx]));
 #endif // DEBUG_LEVEL_FULL
   
+  // s_nbr is only composed and read by spinor_norm_isom below
+  isometry_drop_inv(s_nbr);
   isometry_muleq_left(s_nbr, genus->isoms[gen_idx]);
   // now the automorphisms are already conjugated
 #ifdef DEBUG_LEVEL_FULL

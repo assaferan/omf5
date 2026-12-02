@@ -71,6 +71,25 @@ void isometry_init_set_fmpz_mat(isometry_t isom, const fmpz_mat_t s, Z64 denom)
   return;
 }
 
+/* as isometry_init_set_fmpz_mat, without the inverse (see isometry_drop_inv) */
+void isometry_init_set_fmpz_mat_no_inv(isometry_t isom, const fmpz_mat_t s, Z64 denom)
+{
+  square_matrix_set_fmpz_mat(isom->s, s);
+  isom->denom = denom;
+  isometry_drop_inv(isom);
+
+  return;
+}
+
+/* stop keeping the inverse of isom */
+void isometry_drop_inv(isometry_t isom)
+{
+  square_matrix_zero(isom->s_inv);
+  isom->inv_denom = 0;
+
+  return;
+}
+
 /* Sets prod / prod_denom to the product of matL / denomL and matR / denomR.
    The numerators and the denominators are 64 bit integers. When the products
    of the numerators and of the denominators fit in them, these are the
@@ -148,8 +167,13 @@ static void rational_matrix_mul(square_matrix_t prod, Z64* prod_denom,
    prod can be one of s1 and s2. */
 void isometry_mul(isometry_t prod, const isometry_t s1, const isometry_t s2)
 {
+  bool no_inv = (s1->inv_denom == 0) || (s2->inv_denom == 0);
+
   rational_matrix_mul(prod->s, &(prod->denom), s1->s, s1->denom, s2->s, s2->denom);
-  rational_matrix_mul(prod->s_inv, &(prod->inv_denom), s2->s_inv, s2->inv_denom, s1->s_inv, s1->inv_denom);
+  if (no_inv)
+    isometry_drop_inv(prod);
+  else
+    rational_matrix_mul(prod->s_inv, &(prod->inv_denom), s2->s_inv, s2->inv_denom, s1->s_inv, s1->inv_denom);
 
   return;
 }
@@ -207,7 +231,8 @@ void isometry_mul_mateq_right(isometry_t sL, const square_matrix_t sR, Z64 sR_de
 /* invert */
 void isometry_inv(isometry_t inv, const isometry_t isom)
 {
-  
+  assert(isom->inv_denom != 0);
+
   square_matrix_set(inv->s, isom->s_inv);
   square_matrix_set(inv->s_inv, isom->s);
   inv->denom = isom->inv_denom;
