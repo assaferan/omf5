@@ -268,13 +268,11 @@ static slong nbr_aut_orbit(neighbor_manager_t nbr_man, slong* orbit_aut)
     key0 = 0;
     for (j = 0; j < QF_RANK; j++)
       key0 = key0 * (W64)p + (W64)(nbr_man->iso_vec[j]);
-    orbit_key = (orbit_aut == NULL) ? NULL : (W64*)malloc(nbr_man->num_auts * sizeof(W64));
+    orbit_key = (orbit_aut == NULL) ? NULL : nbr_man->orbit_key;
     for (i = 0; i < nbr_man->num_auts; i++) {
       key = line_key(nbr_man->iso_vec, nbr_man->auts[i], p, inv);
-      if (key < key0) {
-	free(orbit_key);
+      if (key < key0)
 	return 0;
-      }
       if (key == key0)
 	stab_size++;
       else if (orbit_key != NULL) {
@@ -286,7 +284,6 @@ static slong nbr_aut_orbit(neighbor_manager_t nbr_man, slong* orbit_aut)
 	}
       }
     }
-    free(orbit_key);
   }
   else {
     orbit = (orbit_aut == NULL) ? NULL : (vector_t*)malloc(nbr_man->num_auts * sizeof(vector_t));
@@ -349,12 +346,10 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
 
   // orbit_aut[j] is the index in nbr_man->conj_auts of an automorphism taking the line of the isotropic vector to
   // the j-th line of its orbit, and -1 for the identity
-  orbit_aut = (slong*)malloc(nbr_man->num_auts * sizeof(slong));
+  orbit_aut = nbr_man->orbit_aut;
   orb_size = nbr_aut_orbit(nbr_man, orbit_aut);
-  if (orb_size == 0) {
-    free(orbit_aut);
+  if (orb_size == 0)
     return 0;
-  }
 
 #ifdef DEBUG_LEVEL_FULL
   orbit_isom = (isometry_t*)malloc(nbr_man->num_auts * sizeof(isometry_t));
@@ -371,7 +366,6 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
   non_singular = nbr_process_build_nb_and_isom(nbr, s_nbr, nbr_man);
 
   if (!non_singular) {
-    free(orbit_aut);
 #ifdef DEBUG_LEVEL_FULL
     free(orbit_isom);
     free(orbit_isom_orig);
@@ -457,7 +451,6 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
 
   square_matrix_clear(nbr);
 
-  free(orbit_aut);
 #ifdef DEBUG_LEVEL_FULL
   free(orbit_isom);
   free(orbit_isom_orig);

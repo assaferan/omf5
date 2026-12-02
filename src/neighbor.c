@@ -539,6 +539,8 @@ void nbr_process_init(neighbor_manager_t nbr_man, const square_matrix_t Q, Z64 p
   memcpy(nbr_man->auts, nbr_aut_cache.auts, nbr_man->num_auts * sizeof(square_matrix_t));
   memcpy(nbr_man->conj_auts, nbr_aut_cache.conj_auts, nbr_man->num_auts * sizeof(isometry_t));
   nbr_man->aut_cache_gen = nbr_aut_cache.gen;
+  nbr_man->orbit_aut = (slong*)malloc(nbr_man->num_auts * sizeof(slong));
+  nbr_man->orbit_key = (W64*)malloc(nbr_man->num_auts * sizeof(W64));
 
   return;
 }
@@ -647,6 +649,8 @@ void nbr_process_clear(neighbor_manager_t nbr_man)
 
   free(nbr_man->auts);
   free(nbr_man->conj_auts);
+  free(nbr_man->orbit_aut);
+  free(nbr_man->orbit_key);
   return;
 }
 
