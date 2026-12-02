@@ -226,6 +226,14 @@ void greedy(square_matrix_t gram, isometry_t s, int dim);
 
 void greedy_checked(square_matrix_t gram, isometry_t s);
 
+/* A cheap reduction of gram: its basis is sorted by norm and each vector is reduced against the
+   shorter ones, b_j -= round(B(b_i,b_j)/B(b_i,b_i)) b_i, until no such step shortens a vector; then the
+   signs of the vectors are chosen so that the first nonzero entry above the diagonal in each column is
+   positive. s, an isometry to gram, is changed by the same basis. The arithmetic is exact; returns
+   false, with gram and s in some intermediate state, when it would not fit in 64 bits or does not end.
+   The result is less reduced than that of greedy, and much cheaper. */
+bool pair_reduce(square_matrix_t gram, isometry_t s);
+
 /* Replaces gram by its greedy reduction when greedy ends, its arithmetic is right and the result is not
    far from reduced, and returns whether it did; otherwise gram is not changed. */
 bool greedy_reduce_try(square_matrix_t gram);

@@ -85,6 +85,8 @@ typedef struct {
 
   // the isometries found by hash_table_index_and_isom, by the reduced form of the key (hash.c)
   void* isom_cache;
+  // the same for the forms of pair_reduce, used by hash_table_index_and_isom_pair (hash.c)
+  void* pair_cache;
 } hash_table;
 
 typedef hash_table hash_table_t[1];
@@ -291,6 +293,12 @@ int hash_table_indexof(const hash_table_t table, const square_matrix_t key, int 
 
 int hash_table_index_and_isom(const hash_table_t table, const square_matrix_t key, isometry_t isom,
 			      double* theta_time, double* isom_time, slong* num_isom);
+
+/* As hash_table_index_and_isom, for a key which is first reduced by pair_reduce: the forms it gives are
+   kept in a cache of their own, and those not found there are reduced further by greedy. The isometry found
+   can differ from that of hash_table_index_and_isom by an automorphism of the class. */
+int hash_table_index_and_isom_pair(const hash_table_t table, const square_matrix_t key, isometry_t isom,
+				   double* theta_time, double* isom_time, slong* num_isom);
 
 /**********************************************************************
  *
