@@ -212,31 +212,64 @@ static const Z64* inverses_mod_p(Z64 p)
   return inv;
 }
 
+// x mod p for 0 <= x < 2^32 and 2 <= p < 2^16, with M = floor((2^64 - 1) / p) + 1 (Lemire, Kaser and Kurz,
+// Faster remainder by direct computation, 2019).
+static inline W64 mod_p_fast(W64 x, W64 M, W64 p)
+{
+  return (W64)(((unsigned __int128)(M * x) * p) >> 64);
+}
+
 // The line of v A mod p, for v with coordinates in [0, p), as the integer sum_k w_k p^(QF_RANK - 1 - k), where w
 // is the vector of the line whose first nonzero coordinate is 1 (normalize_mod_p): two lines compare as these
-// vectors do under vector_cmp. inv is inverses_mod_p(p).
-static inline W64 line_key(const vector_t v, const square_matrix_t A, Z64 p, const Z64* inv)
+// vectors do under vector_cmp. inv is inverses_mod_p(p). The key of a line whose first nonzero coordinate is at
+// k is in [p^(QF_RANK - 1 - k), 2 p^(QF_RANK - 1 - k)), so a later first nonzero coordinate is a smaller key. When
+// that coordinate of v A is after min_pivot, returns 0 without finding the key, and when it is before min_pivot
+// and skip_before, returns 2^64 - 1. These are less, and greater, than the key of any line whose first nonzero
+// coordinate is at min_pivot.
+static inline W64 line_key(const vector_t v, const square_matrix_t A, const neighbor_manager_t nbr_man,
+			   const Z64* inv, int min_pivot, bool skip_before)
 {
-  Z64 w[QF_RANK];
-  Z64 c;
-  W64 key;
+  W64 w[QF_RANK];
+  W64 key, M, p, bias;
+  Z64 c, x;
   int i, k;
 
-  for (k = 0; k < QF_RANK; k++) {
-    w[k] = 0;
-    for (i = 0; i < QF_RANK; i++)
-      w[k] += v[i] * A[i][k];
-    w[k] %= p;
-    if (w[k] < 0)
-      w[k] += p;
+  p = (W64)nbr_man->p;
+  if (nbr_man->orbit_fast) {
+    M = nbr_man->orbit_M;
+    bias = nbr_man->orbit_bias;
+    for (k = 0; k < QF_RANK; k++) {
+      x = 0;
+      for (i = 0; i < QF_RANK; i++)
+	x += v[i] * A[i][k];
+      w[k] = mod_p_fast((W64)x + bias, M, p);
+    }
+  }
+  else {
+    M = 0;
+    for (k = 0; k < QF_RANK; k++) {
+      x = 0;
+      for (i = 0; i < QF_RANK; i++)
+	x += v[i] * A[i][k];
+      x %= (Z64)p;
+      w[k] = (W64)((x < 0) ? x + (Z64)p : x);
+    }
   }
   for (k = 0; (k < QF_RANK) && (w[k] == 0); k++);
   assert(k < QF_RANK);
+  if (k > min_pivot)
+    return 0;
+  if ((k < min_pivot) && skip_before)
+    return ~(W64)0;
   c = inv[w[k]];
-  assert((c * w[k]) % p == 1);
+  assert((c * (Z64)w[k]) % (Z64)p == 1);
   key = 1;
-  for (k++; k < QF_RANK; k++)
-    key = key * (W64)p + (W64)((w[k] * c) % p);
+  if (nbr_man->orbit_fast)
+    for (k++; k < QF_RANK; k++)
+      key = key * p + mod_p_fast(w[k] * (W64)c, M, p);
+  else
+    for (k++; k < QF_RANK; k++)
+      key = key * p + (w[k] * (W64)c) % p;
   return key;
 }
 
@@ -255,7 +288,7 @@ static slong nbr_aut_orbit(neighbor_manager_t nbr_man, slong* orbit_aut)
   vector_t* orbit;
   vector_t g_vec;
   slong i, j, orb_size, stab_size;
-  int vec_cmp;
+  int vec_cmp, pivot;
 
   p = nbr_man->p;
   vector_mod_p(nbr_man->iso_vec, p);
@@ -268,9 +301,12 @@ static slong nbr_aut_orbit(neighbor_manager_t nbr_man, slong* orbit_aut)
     key0 = 0;
     for (j = 0; j < QF_RANK; j++)
       key0 = key0 * (W64)p + (W64)(nbr_man->iso_vec[j]);
+    for (pivot = 0; (pivot < QF_RANK) && (nbr_man->iso_vec[pivot] == 0); pivot++);
+    assert(pivot < QF_RANK);
     orbit_key = (orbit_aut == NULL) ? NULL : nbr_man->orbit_key;
     for (i = 0; i < nbr_man->num_auts; i++) {
-      key = line_key(nbr_man->iso_vec, nbr_man->auts[i], p, inv);
+      // without the orbit, a line greater than that of iso_vec is not needed
+      key = line_key(nbr_man->iso_vec, nbr_man->auts[i], nbr_man, inv, pivot, orbit_key == NULL);
       if (key < key0)
 	return 0;
       if (key == key0)

@@ -26,6 +26,12 @@ typedef struct {
   // room for the orbit of a line under the automorphisms (hecke.c), num_auts entries each
   slong* orbit_aut;
   W64* orbit_key;
+  // When orbit_fast, every sum_i v[i] A[i][k] with 0 <= v[i] < p and A in auts is at least -orbit_bias, and
+  // below 2^32 - orbit_bias, orbit_bias is a multiple of p and p < 2^16, so hecke.c reduces these sums mod p
+  // with orbit_M = floor((2^64 - 1) / p) + 1, by the method of Lemire, Kaser and Kurz, without dividing.
+  bool orbit_fast;
+  W64 orbit_bias;
+  W64 orbit_M;
 } neighbor_manager;
 
 typedef neighbor_manager neighbor_manager_t[1];
