@@ -539,7 +539,7 @@ bool square_matrix_inv_fits(square_matrix_t inv, Z64* inv_denom, const square_ma
   int fits;
 
   fits = square_matrix_inv_fits_128(inv, inv_denom, mat, denom);
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(NDEBUG)
   if (fits >= 0) {
     square_matrix_t inv2;
     Z64 inv_denom2;
@@ -548,7 +548,7 @@ bool square_matrix_inv_fits(square_matrix_t inv, Z64* inv_denom, const square_ma
     assert((fits == 1) == fits2);
     assert(!fits2 || (square_matrix_is_equal(inv, inv2) && (*inv_denom == inv_denom2)));
   }
-#endif // DEBUG
+#endif // DEBUG && !NDEBUG
   if (fits >= 0)
     return (fits == 1);
   return square_matrix_inv_fits_fmpq(inv, inv_denom, mat, denom);
