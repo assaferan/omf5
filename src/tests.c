@@ -148,7 +148,7 @@ STATUS test_eigenvalues(const genus_t genus, const eigenvalues_t evs,
   bool* skip;
 #ifdef DEBUG_LEVEL_FULL
   int j;
-  matrix_TYP* hecke;
+  matrix_TYP* hecke = NULL;
 #endif // DEBUG_LEVEL_FULL
 
   fmpq_init(trace);

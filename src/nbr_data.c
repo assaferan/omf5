@@ -715,6 +715,9 @@ void nbr_data_lift_subspace(nbr_data_t nbr_man)
   pivots = nbr_man->pivots->pivots[nbr_man->pivots->pivot_ptr-1];
 
 #ifdef DEBUG_LEVEL_FULL
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
+#pragma GCC diagnostic ignored "-Wstringop-overread"
+#endif
   num_pivots = nbr_man->pivots->pivot_lens[nbr_man->pivots->pivot_ptr-1];
   printf("before lifting, p_basis is \n");
   fq_nmod_mat_print_pretty(nbr_man->p_basis, nbr_man->GF);

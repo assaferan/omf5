@@ -210,10 +210,6 @@ bool decomposition_finite_subspace(decomposition_t decomp, const genus_t genus, 
   fmpq_mat_init(T, dim_V, dim_V);
   fmpq_mat_init(fT, dim_V, dim_V);
   fmpq_poly_init(f);
-#ifdef DEBUG_LEVEL_FULL
-  fprintf(stderr, "idx = %ld\n",idx);
-  fprintf(stderr, "decomp->hecke[idx] = 0x%lx\n", (unsigned long)decomp->hecke[idx]);
-#endif // DEBUG_LEVEL_FULL
 
   // If we have not yet computed the Hecke operators for this prime, we compute them now.
   // Note that with current implementation, computing the Hecke operator for all conductors at once saves time,
@@ -230,6 +226,10 @@ bool decomposition_finite_subspace(decomposition_t decomp, const genus_t genus, 
     else
       get_hecke_fmpq_mat_all_conductors(decomp->hecke[idx], genus, ps[idx], 1);
   }
+#ifdef DEBUG_LEVEL_FULL
+  fprintf(stderr, "idx = %ld\n",idx);
+  fprintf(stderr, "decomp->hecke[idx] = 0x%lx\n", (unsigned long)decomp->hecke[idx]);
+#endif // DEBUG_LEVEL_FULL
 #ifdef DEBUG
   fprintf(stderr, "idx = %ld, hecke operator is", idx);
   fmpq_mat_print(decomp->hecke[idx][c]);

@@ -861,8 +861,16 @@ void greedy(square_matrix_t gram, isometry_t s, int dim)
     update_isom_perm(s, perm, dim);
  
 #ifdef DEBUG_LEVEL_FULL
+    // gcc 13 at -O3 takes s->s for a region of 40 bytes in the copy of greedy made for dim = QF_RANK
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
     assert(square_matrix_is_equal(iso->s, s->s));
     assert(square_matrix_is_equal(iso->s_inv, s->s_inv));
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
+#pragma GCC diagnostic pop
+#endif
 #endif // DEBUG_LEVEL_FULL
     
     // update gram
@@ -902,8 +910,15 @@ void greedy(square_matrix_t gram, isometry_t s, int dim)
     //    s = s*iso;
     isometry_mul(tmp, s_copy, iso);
     //isometry_init_set(s, tmp);
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
     assert(square_matrix_is_equal(s->s, tmp->s));
     assert(square_matrix_is_equal(s->s_inv, tmp->s_inv));
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
+#pragma GCC diagnostic pop
+#endif
 
     isometry_inv(s0_inv, s0);
     isometry_mul(s0_inv_s, s0_inv, s);

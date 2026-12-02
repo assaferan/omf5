@@ -435,10 +435,10 @@ bool is_isometric(isometry_t s, const square_matrix_t q1, const square_matrix_t 
 /* swap two basis vectors */
 void isometry_swap_vecs(isometry_t isom, int col1, int col2)
 {
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(NDEBUG)
   square_matrix_t s_inv;
   Z64 denom;
-#endif // DEBUG
+#endif // DEBUG && !NDEBUG
   int row;
   
   for (row = 0; row < QF_RANK; row++)
@@ -446,11 +446,11 @@ void isometry_swap_vecs(isometry_t isom, int col1, int col2)
   for (row = 0; row < QF_RANK; row++)
     square_matrix_swap_elts(isom->s_inv, col1, row, col2, row);
 
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(NDEBUG)
   denom = square_matrix_inv(s_inv, isom->s, isom->denom);
   assert(square_matrix_is_equal(s_inv, isom->s_inv));
   assert(denom == isom->inv_denom);
-#endif // DEBUG
+#endif // DEBUG && !NDEBUG
   
   return;
 }
@@ -458,10 +458,10 @@ void isometry_swap_vecs(isometry_t isom, int col1, int col2)
 /* add a mupltiple of one basis vector to another */
 void isometry_add_vec(isometry_t isom, int target_col, Z64 c, int src_col)
 {
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(NDEBUG)
   square_matrix_t s_inv;
   Z64 denom;
-#endif // DEBUG
+#endif // DEBUG && !NDEBUG
   int row;
 
   for (row = 0; row < QF_RANK; row++)
@@ -470,11 +470,11 @@ void isometry_add_vec(isometry_t isom, int target_col, Z64 c, int src_col)
   for (row = 0; row < QF_RANK; row++)
     isom->s_inv[src_col][row] -= c * isom->s_inv[target_col][row];
 
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(NDEBUG)
   denom = square_matrix_inv(s_inv, isom->s, isom->denom);
   assert(square_matrix_is_equal(s_inv, isom->s_inv));
   assert(denom == isom->inv_denom);
-#endif // DEBUG
+#endif // DEBUG && !NDEBUG
   
   return;
 }
@@ -482,10 +482,10 @@ void isometry_add_vec(isometry_t isom, int target_col, Z64 c, int src_col)
 /* replace a basis vector by a given vector */
 void isometry_replace_vec(isometry_t isom, int col, const vector_t x)
 {
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(NDEBUG)
   square_matrix_t s_inv;
   Z64 denom;
-#endif // DEBUG
+#endif // DEBUG && !NDEBUG
   int row;
   
   for (row = 0; row < QF_RANK; row++)
@@ -503,11 +503,11 @@ void isometry_replace_vec(isometry_t isom, int col, const vector_t x)
   if (col != 0)
     isom->s_inv[col][col] = -isom->s[0][0];
 
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(NDEBUG)
   denom = square_matrix_inv(s_inv, isom->s, isom->denom);
   assert(square_matrix_is_equal(s_inv, isom->s_inv));
   assert(denom == isom->inv_denom);
-#endif // DEBUG
+#endif // DEBUG && !NDEBUG
   
   return;
 }
@@ -515,10 +515,10 @@ void isometry_replace_vec(isometry_t isom, int col, const vector_t x)
 /* divide a basis vector by a scalar */
 void isometry_vec_scalar_div(isometry_t isom, int col, Z64 scalar)
 {
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(NDEBUG)
   square_matrix_t s_inv;
   Z64 denom;
-#endif // DEBUG
+#endif // DEBUG && !NDEBUG
   
   int i,j;
 
@@ -531,11 +531,11 @@ void isometry_vec_scalar_div(isometry_t isom, int col, Z64 scalar)
   for (i = 0; i < QF_RANK; i++)
     isom->s_inv[col][i] *= scalar;
 
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(NDEBUG)
   denom = square_matrix_inv(s_inv, isom->s, isom->denom);
   assert(square_matrix_is_equal(s_inv, isom->s_inv));
   assert(denom == isom->inv_denom);
-#endif // DEBUG
+#endif // DEBUG && !NDEBUG
 
   return;
 }
@@ -543,10 +543,10 @@ void isometry_vec_scalar_div(isometry_t isom, int col, Z64 scalar)
 /* multiply a basis vector by a scalar */
 void isometry_vec_scalar_mul(isometry_t isom, int col, Z64 scalar)
 {
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(NDEBUG)
   square_matrix_t s_inv;
   Z64 denom;
-#endif // DEBUG
+#endif // DEBUG && !NDEBUG
   
   int i,j;
 
@@ -559,11 +559,11 @@ void isometry_vec_scalar_mul(isometry_t isom, int col, Z64 scalar)
   for (i = 0; i < QF_RANK; i++)
     isom->s[i][col] *= scalar;
 
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(NDEBUG)
   denom = square_matrix_inv(s_inv, isom->s, isom->denom);
   assert(square_matrix_is_equal(s_inv, isom->s_inv));
   assert(denom == isom->inv_denom);
-#endif // DEBUG
+#endif // DEBUG && !NDEBUG
 
   return;
 }
