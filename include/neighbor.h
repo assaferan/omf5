@@ -5,6 +5,7 @@
 
 #include "aut_grp.h"
 #include "isometry.h"
+#include "spinor.h"
 #include "square_matrix.h"
 #include "typedefs.h"
 
@@ -21,6 +22,7 @@ typedef struct {
   square_matrix_t* auts;
   isometry_t* conj_auts;
   slong num_auts;
+  slong aut_cache_gen; // the automorphisms are those of this generation of the cache in neighbor.c
 } neighbor_manager;
 
 typedef neighbor_manager neighbor_manager_t[1];
@@ -30,6 +32,10 @@ void nbr_process_init(neighbor_manager_t nbr_man, const square_matrix_t Q, Z64 p
 void nbr_process_advance(neighbor_manager_t nbr_man);
 
 void nbr_process_clear(neighbor_manager_t nbr_man);
+
+/* The spinor norm of nbr_man->conj_auts[idx], or of the identity when idx is -1, computed once for
+   all the batches of isotropic lines of the same lattice */
+W64 nbr_process_conj_aut_spinor_norm(const neighbor_manager_t nbr_man, slong idx, const spinor_t spinor);
 
 /* Compute one p-neighbour for Q_orig corresponding to vector x 
 */

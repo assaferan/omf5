@@ -438,6 +438,11 @@ static struct {
   slong num_auts;
   square_matrix_t* auts;
   isometry_t* conj_auts;
+  slong gen; // increased whenever the automorphisms change
+  // the spinor norms of conj_auts, and in the last entry that of the identity, for the spinor spin_key
+  const void* spin_key;
+  W64* spin;
+  bool* spin_known;
 } nbr_aut_cache = {false};
 
 static void nbr_aut_cache_set(const square_matrix_t Q, const isometry_t isom)
@@ -449,6 +454,8 @@ static void nbr_aut_cache_set(const square_matrix_t Q, const isometry_t isom)
   if (nbr_aut_cache.valid) {
     free(nbr_aut_cache.auts);
     free(nbr_aut_cache.conj_auts);
+    free(nbr_aut_cache.spin);
+    free(nbr_aut_cache.spin_known);
   }
 
   aut_grp_init_square_matrix(grp, Q);
@@ -457,6 +464,10 @@ static void nbr_aut_cache_set(const square_matrix_t Q, const isometry_t isom)
   nbr_aut_cache.conj_auts = (isometry_t*)malloc(grp->order * sizeof(isometry_t));
   aut_grp_get_elements(nbr_aut_cache.auts, grp);
   nbr_aut_cache.num_auts = grp->order;
+  nbr_aut_cache.spin = (W64*)malloc((grp->order + 1) * sizeof(W64));
+  nbr_aut_cache.spin_known = (bool*)calloc(grp->order + 1, sizeof(bool));
+  nbr_aut_cache.spin_key = NULL;
+  nbr_aut_cache.gen++;
   // conjugating the automorphisms
   for (aut_idx = 0; aut_idx < grp->order; aut_idx++) {
     square_matrix_transpose(aut_tr, nbr_aut_cache.auts[aut_idx]);
@@ -527,8 +538,51 @@ void nbr_process_init(neighbor_manager_t nbr_man, const square_matrix_t Q, Z64 p
   nbr_man->conj_auts = (isometry_t*)malloc(nbr_man->num_auts * sizeof(isometry_t));
   memcpy(nbr_man->auts, nbr_aut_cache.auts, nbr_man->num_auts * sizeof(square_matrix_t));
   memcpy(nbr_man->conj_auts, nbr_aut_cache.conj_auts, nbr_man->num_auts * sizeof(isometry_t));
+  nbr_man->aut_cache_gen = nbr_aut_cache.gen;
 
   return;
+}
+
+W64 nbr_process_conj_aut_spinor_norm(const neighbor_manager_t nbr_man, slong idx, const spinor_t spinor)
+{
+  isometry_t id;
+  W64 val;
+  slong slot;
+
+  assert((idx >= -1) && (idx < nbr_man->num_auts));
+
+  // the cache holds the automorphisms of another lattice
+  if (!nbr_aut_cache.valid || (nbr_man->aut_cache_gen != nbr_aut_cache.gen)) {
+    if (idx >= 0)
+      return spinor_norm_isom(spinor, nbr_man->conj_auts[idx]);
+    isometry_init(id);
+    val = spinor_norm_isom(spinor, id);
+    isometry_clear(id);
+    return val;
+  }
+
+  if (nbr_aut_cache.spin_key != (const void*)spinor) {
+    memset(nbr_aut_cache.spin_known, 0, (nbr_aut_cache.num_auts + 1) * sizeof(bool));
+    nbr_aut_cache.spin_key = (const void*)spinor;
+  }
+
+  slot = (idx >= 0) ? idx : nbr_aut_cache.num_auts;
+  if (!nbr_aut_cache.spin_known[slot]) {
+    if (idx >= 0)
+      nbr_aut_cache.spin[slot] = spinor_norm_isom(spinor, nbr_aut_cache.conj_auts[idx]);
+    else {
+      isometry_init(id);
+      nbr_aut_cache.spin[slot] = spinor_norm_isom(spinor, id);
+      isometry_clear(id);
+    }
+    nbr_aut_cache.spin_known[slot] = true;
+  }
+#ifdef DEBUG
+  if (idx >= 0)
+    assert(nbr_aut_cache.spin[slot] == spinor_norm_isom(spinor, nbr_man->conj_auts[idx]));
+#endif // DEBUG
+
+  return nbr_aut_cache.spin[slot];
 }
 
 void nbr_process_advance(neighbor_manager_t nbr_man)

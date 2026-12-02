@@ -196,6 +196,7 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
   int vec_cmp;
   slong orb_size, stab_size;
   isometry_t* orbit_isom;
+  slong* orbit_aut;
   vector_t* orbit;
   bool found;
   W64 spinorm;
@@ -215,6 +216,9 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
   orbit = (vector_t*)malloc(nbr_man->num_auts * sizeof(vector_t));
   orbit_isom = (isometry_t*)malloc(nbr_man->num_auts * sizeof(isometry_t));
   isometry_init(orbit_isom[0]);
+  // the index in nbr_man->conj_auts of orbit_isom[j], and -1 for the identity
+  orbit_aut = (slong*)malloc(nbr_man->num_auts * sizeof(slong));
+  orbit_aut[0] = -1;
 
   // right now we grow the orbit. Could also compute on the fly and in the end divide by the stabilizer's size
   // weird that it isn't already reduced?
@@ -233,6 +237,7 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
     if (vec_cmp < 0) {
       free(orbit);
       free(orbit_isom);
+      free(orbit_aut);
       return 0;
     }
     if (vec_cmp == 0)
@@ -251,6 +256,7 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
 	isometry_init_set_square_matrix(orbit_isom_orig[orb_size], aut_tr, 1);
 #endif // DEBUG_LEVEL_FULL
 	isometry_init_set(orbit_isom[orb_size], nbr_man->conj_auts[i]);
+	orbit_aut[orb_size] = i;
 	orb_size++;
       }
     }
@@ -263,6 +269,7 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
   if (!non_singular) {
     free(orbit);
     free(orbit_isom);
+    free(orbit_aut);
     return 0;
   }
 
@@ -332,7 +339,8 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
   
   spinorm = spinor_norm_isom(genus->spinor, s_nbr);
   for (j = 0; j < orb_size; j++) {
-    *(spin_vals+j) = ((i << (genus->spinor->num_primes)) | (spinorm ^ spinor_norm_isom(genus->spinor, orbit_isom[j])) );
+    *(spin_vals+j) = ((i << (genus->spinor->num_primes)) |
+		      (spinorm ^ nbr_process_conj_aut_spinor_norm(nbr_man, orbit_aut[j], genus->spinor)));
   }
 
   isometry_clear(s_nbr);
@@ -343,6 +351,7 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
 
   free(orbit);
   free(orbit_isom);
+  free(orbit_aut);
 #ifdef DEBUG_LEVEL_FULL
   free(orbit_isom_orig);
 #endif // DEBUG_LEVEL_FULL
