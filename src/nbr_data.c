@@ -1275,8 +1275,8 @@ void fmpz_quad_transform(fmpz_mat_t new_gram, const fmpz_mat_t gram, const fmpz_
   
   return;
 }
-// !! TODO - replace by the already implemented hnf in flint
-void fmpz_mat_hermite_form(fmpz_mat_t H, const fmpz_mat_t s, slong d)
+// The Hermite form of the rows of s together with d times the identity, with big integers.
+static void fmpz_mat_hermite_form_fmpz(fmpz_mat_t H, const fmpz_mat_t s, slong d)
 {
   slong row, pivot, col, j, n;
   fmpz_t a,b,x,y,g,q,q_a,q_b, prod1, prod2, scalar;
@@ -1359,8 +1359,131 @@ void fmpz_mat_hermite_form(fmpz_mat_t H, const fmpz_mat_t s, slong d)
   fmpz_clear(q);
   fmpz_clear(q_a);
   fmpz_clear(q_b);
-  fmpz_clear(prod1);
-  fmpz_clear(prod2);
+  return;
+}
+
+// Sets *r to x when it fits in a signed word, and returns whether it does.
+static inline bool z128_get_si(slong* r, __int128 x)
+{
+  if ((x > (__int128)WORD_MAX) || (x < (__int128)WORD_MIN))
+    return false;
+  *r = (slong)x;
+  return true;
+}
+
+/* fmpz_mat_hermite_form_fmpz with the entries in words: the same steps, with the products in 128
+   bits, and fmpz_xgcd for the Bezout coefficients, so that the result is the same. Returns false,
+   with H not set, when an entry does not fit in a word or a pivot is 0. */
+static bool fmpz_mat_hermite_form_word(fmpz_mat_t H, const fmpz_mat_t s, slong d)
+{
+  slong h[QF_RANK][QF_RANK], b_primes[QF_RANK], g_h_prime[QF_RANK];
+  slong row, pivot, col, j, n, a, b, x, y, g, q_a, q_b, scalar, q;
+  fmpz_t a_z, b_z, x_z, y_z, g_z;
+  bool ok;
+
+  n = fmpz_mat_nrows(s);
+  if ((n != QF_RANK) || (fmpz_mat_ncols(s) != n))
+    return false;
+  for (row = 0; row < n; row++)
+    for (col = 0; col < n; col++)
+      if (!fmpz_fits_si(fmpz_mat_entry(s, row, col)))
+	return false;
+
+  fmpz_init(a_z);
+  fmpz_init(b_z);
+  fmpz_init(x_z);
+  fmpz_init(y_z);
+  fmpz_init(g_z);
+
+  for (row = 0; row < n; row++)
+    for (col = 0; col < n; col++)
+      h[row][col] = (row == col) ? d : 0;
+
+  ok = true;
+  for (row = 0; ok && (row < n); row++) {
+    for (col = 0; col < n; col++)
+      b_primes[col] = fmpz_get_si(fmpz_mat_entry(s, row, col));
+    // Here we compute the HNF of H and this row and store it in H
+    for (pivot = 0; ok && (pivot < n); pivot++) {
+      a = h[pivot][pivot];
+      b = b_primes[pivot];
+      fmpz_set_si(a_z, a);
+      fmpz_set_si(b_z, b);
+      fmpz_xgcd(g_z, x_z, y_z, a_z, b_z);
+      ok = fmpz_fits_si(g_z) && fmpz_fits_si(x_z) && fmpz_fits_si(y_z) && (fmpz_sgn(g_z) > 0);
+      if (!ok)
+	break;
+      g = fmpz_get_si(g_z);
+      x = fmpz_get_si(x_z);
+      y = fmpz_get_si(y_z);
+      // g > 0 divides a and b, so the divisions are exact and fit in a word
+      q_a = a / g;
+      q_b = b / g;
+      for (col = 0; ok && (col < n); col++)
+	ok = z128_get_si(&g_h_prime[col], (__int128)x * h[pivot][col] + (__int128)y * b_primes[col]);
+      for (col = 0; ok && (col < n); col++)
+	ok = z128_get_si(&b_primes[col], (__int128)q_a * b_primes[col] - (__int128)q_b * h[pivot][col]);
+      for (j = pivot; ok && (j < n); j++) {
+	if (h[j][j] == 0) {
+	  ok = false;
+	  break;
+	}
+	// truncated as fmpz_tdiv_q; it overflows only for WORD_MIN / -1
+	if ((b_primes[j] == WORD_MIN) && (h[j][j] == -1)) {
+	  ok = false;
+	  break;
+	}
+	scalar = b_primes[j] / h[j][j];
+	for (col = 0; ok && (col < n); col++)
+	  ok = z128_get_si(&b_primes[col], (__int128)b_primes[col] - (__int128)scalar * h[j][col]);
+      }
+      for (col = 0; ok && (col < n); col++)
+	h[pivot][col] = g_h_prime[col];
+    }
+    for (pivot = n-1; ok && (pivot > 0); pivot--) {
+      for (col = pivot; ok && (col < n); col++) {
+	if ((h[col][col] == 0) || ((h[pivot-1][col] == WORD_MIN) && (h[col][col] == -1))) {
+	  ok = false;
+	  break;
+	}
+	q = h[pivot-1][col] / h[col][col];
+	for (j = col; ok && (j < n); j++)
+	  ok = z128_get_si(&h[pivot-1][j], (__int128)h[pivot-1][j] - (__int128)q * h[col][j]);
+      }
+    }
+  }
+
+  if (ok)
+    for (row = 0; row < n; row++)
+      for (col = 0; col < n; col++)
+	fmpz_set_si(fmpz_mat_entry(H, row, col), h[row][col]);
+
+  fmpz_clear(a_z);
+  fmpz_clear(b_z);
+  fmpz_clear(x_z);
+  fmpz_clear(y_z);
+  fmpz_clear(g_z);
+
+  return ok;
+}
+
+// The Hermite form of the rows of s together with d times the identity, in words when the entries
+// fit, and otherwise with big integers.
+void fmpz_mat_hermite_form(fmpz_mat_t H, const fmpz_mat_t s, slong d)
+{
+  if (!fmpz_mat_hermite_form_word(H, s, d))
+    fmpz_mat_hermite_form_fmpz(H, s, d);
+
+#ifdef DEBUG
+  {
+    fmpz_mat_t H2;
+    fmpz_mat_init(H2, fmpz_mat_nrows(H), fmpz_mat_ncols(H));
+    fmpz_mat_hermite_form_fmpz(H2, s, d);
+    assert(fmpz_mat_equal(H, H2));
+    fmpz_mat_clear(H2);
+  }
+#endif // DEBUG
+
   return;
 }
 
