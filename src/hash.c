@@ -12,6 +12,7 @@
 // System dependencies
 
 #include <assert.h>
+#include <stdlib.h>
 #include <math.h>
 
 // Required packages dependencies
@@ -100,6 +101,7 @@ void hash_table_init(hash_table_t table, hash_t hash_size)
   table->theta_prec = INITIAL_THETA_PREC;
   table->red_on_isom = TRUE;
   table->isom_cache = NULL;
+  table->pair_cache = NULL;
 
   for (i = 0; i < 2*table->capacity; i++) {
     table->key_ptr[i] = -1;
@@ -444,6 +446,10 @@ int hash_table_indexof(const hash_table_t table, const square_matrix_t key, int 
 // the two forms; if it is ever given generators of a group, the cache has to be checked again.
 
 #define ISOM_CACHE_MAX (1 << 16)
+// The forms of pair_reduce are many more (between 2^17 and 2^18 at D = 150 with -prec=100), and are kept
+// in a cache of their own, so that they do not take the place of those of greedy; with at most 2^14 of
+// them, the time is that of a cache of 2^16, for 20 MB.
+#define PAIR_CACHE_MAX (1 << 14)
 #define ISOM_CACHE_LEN (QF_RANK * (QF_RANK + 1) / 2)
 
 typedef struct {
@@ -495,19 +501,19 @@ static void isom_cache_free(isom_cache_struct* C)
   free(C->isoms);
 }
 
-static void isom_cache_clear(hash_table_t table)
+static void isom_cache_clear(void** cache)
 {
-  if (table->isom_cache != NULL) {
-    isom_cache_free((isom_cache_struct*)table->isom_cache);
-    free(table->isom_cache);
-    table->isom_cache = NULL;
+  if (*cache != NULL) {
+    isom_cache_free((isom_cache_struct*)(*cache));
+    free(*cache);
+    *cache = NULL;
   }
 }
 
 // the offset of the class of the reduced form q and the isometry from q to its key, or -1
-static int isom_cache_find(isometry_t isom, const hash_table_t table, const square_matrix_t q)
+static int isom_cache_find(isometry_t isom, const void* cache, const square_matrix_t q)
 {
-  const isom_cache_struct* C = (const isom_cache_struct*)table->isom_cache;
+  const isom_cache_struct* C = (const isom_cache_struct*)cache;
   Z64 v[ISOM_CACHE_LEN];
   slong slot;
   if (C == NULL)
@@ -520,23 +526,23 @@ static int isom_cache_find(isometry_t isom, const hash_table_t table, const squa
   return C->offsets[slot];
 }
 
-static void isom_cache_add(const hash_table_t table, const square_matrix_t q, int offset, const isometry_t isom)
+// keeps q with the offset of its class and the isometry, when the cache holds fewer than max forms. The
+// table is const for its keys; the caches it points to are not, so cache is the address of one of them.
+static void isom_cache_add(void* const* cache, slong max, const square_matrix_t q, int offset, const isometry_t isom)
 {
-  // the table is const for its keys; the cache it points to is not
-  hash_table* T = (hash_table*)table;
-  isom_cache_struct* C = (isom_cache_struct*)T->isom_cache;
+  isom_cache_struct* C = (isom_cache_struct*)(*cache);
   Z64 v[ISOM_CACHE_LEN];
   slong slot, i;
   int k;
   if (C == NULL) {
     C = (isom_cache_struct*)malloc(sizeof(isom_cache_struct));
     isom_cache_alloc(C, 1024);
-    T->isom_cache = C;
+    *(void**)cache = C;
   }
   if (2 * (C->n + 1) > C->cap) {
-    // at most half full: twice as many slots, up to twice ISOM_CACHE_MAX
+    // at most half full: twice as many slots, up to twice max
     isom_cache_struct D;
-    if (C->cap >= 2 * ISOM_CACHE_MAX)
+    if (C->cap >= 2 * max)
       return;
     isom_cache_alloc(&D, 2 * C->cap);
     for (i = 0; i < C->cap; i++)
@@ -584,7 +590,7 @@ int hash_table_index_and_isom(const hash_table_t table, const square_matrix_t ke
     assert(isometry_is_isom(s, key, key_copy));
 #endif // DEBUG_LEVEL_FULL
   }
-  offset = isom_cache_find(isom, table, key_copy);
+  offset = isom_cache_find(isom, table->isom_cache, key_copy);
   if (offset >= 0) {
     (*num_isom)++;
     if (table->red_on_isom) {
@@ -610,7 +616,7 @@ int hash_table_index_and_isom(const hash_table_t table, const square_matrix_t ke
 #ifdef DEBUG_LEVEL_FULL
 	  assert(isometry_is_isom(isom, key_copy, table->keys[offset]));
 #endif // DEBUG_LEVEL_FULL
-	  isom_cache_add(table, key_copy, offset, isom);
+	  isom_cache_add(&(table->isom_cache), ISOM_CACHE_MAX, key_copy, offset, isom);
 	  if (table->red_on_isom) {
 	    isometry_muleq_left(isom, s);
 #ifdef DEBUG_LEVEL_FULL
@@ -633,6 +639,40 @@ int hash_table_index_and_isom(const hash_table_t table, const square_matrix_t ke
 
   // the key is not in the table
   return -1;
+}
+
+int hash_table_index_and_isom_pair(const hash_table_t table, const square_matrix_t key, isometry_t isom,
+				   double* theta_time, double* isom_time, slong* num_isom)
+{
+  square_matrix_t q;
+  isometry_t s;
+  int offset;
+
+  if (!table->red_on_isom)
+    return hash_table_index_and_isom(table, key, isom, theta_time, isom_time, num_isom);
+
+  square_matrix_set(q, key);
+  isometry_init(s);
+  if (!pair_reduce(q, s))
+    return hash_table_index_and_isom(table, key, isom, theta_time, isom_time, num_isom);
+
+  offset = isom_cache_find(isom, table->pair_cache, q);
+  if (offset >= 0)
+    (*num_isom)++;
+  else {
+    // the class of q and an isometry from q to its key, found from the reduction of q by greedy
+    offset = hash_table_index_and_isom(table, q, isom, theta_time, isom_time, num_isom);
+    if (offset < 0)
+      return offset;
+    isom_cache_add(&(table->pair_cache), PAIR_CACHE_MAX, q, offset, isom);
+  }
+  // s takes key to q
+  isometry_muleq_left(isom, s);
+#ifdef DEBUG_LEVEL_FULL
+  assert(isometry_is_isom(isom, key, table->keys[offset]));
+#endif // DEBUG_LEVEL_FULL
+
+  return offset;
 }
 
 /* Expand the size of the table in order to support more entries. */
@@ -685,7 +725,8 @@ void hash_table_clear(hash_table_t table)
     fmpq_clear(table->probs[i]);
   free(table->probs);
   free(table->counts);
-  isom_cache_clear(table);
+  isom_cache_clear(&(table->isom_cache));
+  isom_cache_clear(&(table->pair_cache));
 
   return;
 }

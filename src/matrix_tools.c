@@ -1302,6 +1302,92 @@ static bool greedy_is_valid(const square_matrix_t gram0, const isometry_t s0, co
   return greedy_is_valid_fmpz(gram0, s0, gram, s);
 }
 
+// a - m b, or false when it does not fit
+static inline bool sub_mul_fits(Z64* res, Z64 a, Z64 m, Z64 b)
+{
+  Z64 t;
+  return !__builtin_mul_overflow(m, b, &t) && !__builtin_sub_overflow(a, t, res);
+}
+
+#define PAIR_REDUCE_MAX_STEPS 1000
+
+bool pair_reduce(square_matrix_t gram, isometry_t s)
+{
+  int perm_norm[QF_RANK], perm[QF_RANK];
+  int i, j, k, steps;
+  bool changed;
+  Z64 m, qii, qij, t, u;
+
+  for (steps = 0; steps < PAIR_REDUCE_MAX_STEPS; steps++) {
+    for (i = 0; i < QF_RANK; i++) {
+      if ((gram[i][i] <= 0) || (gram[i][i] > INT_MAX))
+	return false;
+      perm_norm[i] = (int)gram[i][i];
+      perm[i] = i;
+    }
+    sort(perm_norm, perm, QF_RANK);
+    for (i = 0; (i < QF_RANK) && (perm[i] == i); i++);
+    if (i < QF_RANK) {
+      update_isom_perm(s, perm, QF_RANK);
+      update_gram_perm(gram, perm, QF_RANK);
+    }
+
+    changed = false;
+    for (j = 1; j < QF_RANK; j++)
+      for (i = 0; i < j; i++) {
+	qii = gram[i][i];
+	qij = gram[i][j];
+	// nothing to do when |2 qij| <= qii; otherwise m is the nearest integer to qij / qii
+	if ((2 * qij <= qii) && (-2 * qij <= qii))
+	  continue;
+	m = (qij >= 0) ? (2 * qij + qii) / (2 * qii) : -((-2 * qij + qii) / (2 * qii));
+	if (m == 0)
+	  continue;
+	// B(b_j - m b_i, b_j - m b_i) = q_jj - m (2 q_ij - m q_ii)
+	if (!sub_mul_fits(&t, 2 * qij, m, qii) || !sub_mul_fits(&u, gram[j][j], m, t))
+	  return false;
+	if (u >= gram[j][j])
+	  continue;
+	for (k = 0; k < QF_RANK; k++)
+	  if ((k != j) && !sub_mul_fits(&gram[k][j], gram[k][j], m, gram[k][i]))
+	    return false;
+	gram[j][j] = u;
+	for (k = 0; k < QF_RANK; k++)
+	  if (k != j)
+	    gram[j][k] = gram[k][j];
+	// the column j of s loses m times its column i, and the row i of its inverse gains m times its row j
+	for (k = 0; k < QF_RANK; k++)
+	  if (!sub_mul_fits(&s->s[k][j], s->s[k][j], m, s->s[k][i]) ||
+	      !sub_mul_fits(&s->s_inv[i][k], s->s_inv[i][k], -m, s->s_inv[j][k]))
+	    return false;
+	changed = true;
+      }
+    if (!changed)
+      break;
+  }
+  if (steps == PAIR_REDUCE_MAX_STEPS)
+    return false;
+
+  // the signs: the first nonzero entry above the diagonal in each column is made positive, so that the
+  // forms which differ by the signs of the basis vectors are the same
+  for (j = 1; j < QF_RANK; j++) {
+    for (i = 0; (i < j) && (gram[i][j] == 0); i++);
+    if ((i == j) || (gram[i][j] > 0))
+      continue;
+    for (k = 0; k < QF_RANK; k++)
+      if (k != j) {
+	gram[k][j] = -gram[k][j];
+	gram[j][k] = -gram[j][k];
+      }
+    for (k = 0; k < QF_RANK; k++) {
+      s->s[k][j] = -s->s[k][j];
+      s->s_inv[j][k] = -s->s_inv[j][k];
+    }
+  }
+
+  return true;
+}
+
 /* Replaces gram by its greedy reduction when greedy ends, its arithmetic is checked to be right and
    the result is not far from reduced, and returns whether it did; otherwise gram is not changed. It is
    much cheaper than the reduction with big integers of square_matrix_reduce. */

@@ -129,7 +129,7 @@ int process_isotropic_vector_nbr_data_all_conductors(nbr_data_t nbr_man, W64* sp
 #endif // DEBUG_LEVEL_FULL
   
   cputime = clock();
-  i = hash_table_index_and_isom(genus->genus_reps, nbr, hash_isom, theta_time, isom_time, num_isom);
+  i = hash_table_index_and_isom_pair(genus->genus_reps, nbr, hash_isom, theta_time, isom_time, num_isom);
   (*total_time) += clock() - cputime;
 
   assert( (0 <= i) && (i < genus->genus_reps->num_stored) );
@@ -278,7 +278,7 @@ int process_isotropic_vector_all_conductors(neighbor_manager_t nbr_man, W64* spi
 #endif // DEBUG_LEVEL_FULL
   
 
-  i = hash_table_index_and_isom(genus->genus_reps, nbr, hash_isom, theta_time, isom_time, num_isom);
+  i = hash_table_index_and_isom_pair(genus->genus_reps, nbr, hash_isom, theta_time, isom_time, num_isom);
 
   assert( (i >= 0) && (i <= genus->dims[0]) );
 

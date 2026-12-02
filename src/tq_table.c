@@ -129,7 +129,7 @@ void tq_table_init(tq_table_t T, const genus_t genus, int q)
       nbr_data_build_neighbor(nbr_fmpz, nbr_isom, nbr_man);
       square_matrix_set_fmpz_mat(nbr, nbr_fmpz);
       isometry_init_set_fmpz_mat(s_nbr, nbr_isom, q);
-      i = hash_table_index_and_isom(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
+      i = hash_table_index_and_isom_pair(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
       assert((0 <= i) && (i < h));
 
       // isom = s_nbr * hash_isom : keys[j] -> keys[i]
