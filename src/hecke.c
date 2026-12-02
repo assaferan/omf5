@@ -273,6 +273,40 @@ static inline W64 line_key(const vector_t v, const square_matrix_t A, const neig
   return key;
 }
 
+// Starts an empty hash set of keys in nbr_man.
+static inline void orbit_hash_clear(neighbor_manager_t nbr_man)
+{
+  if (nbr_man->orbit_hash_key == NULL) {
+    nbr_man->orbit_hash_key = (W64*)malloc(((size_t)1 << nbr_man->orbit_hash_bits) * sizeof(W64));
+    nbr_man->orbit_hash_gen = (W32*)calloc((size_t)1 << nbr_man->orbit_hash_bits, sizeof(W32));
+    nbr_man->orbit_gen = 0;
+  }
+  nbr_man->orbit_gen++;
+  if (nbr_man->orbit_gen == 0) {
+    memset(nbr_man->orbit_hash_gen, 0, ((size_t)1 << nbr_man->orbit_hash_bits) * sizeof(W32));
+    nbr_man->orbit_gen = 1;
+  }
+  return;
+}
+
+// Adds key to the hash set of nbr_man, and returns whether it was not there. The set has fewer than half as
+// many keys as slots.
+static inline bool orbit_hash_insert(neighbor_manager_t nbr_man, W64 key)
+{
+  W64 mask, slot;
+
+  mask = ((W64)1 << nbr_man->orbit_hash_bits) - 1;
+  slot = (key * UINT64_C(0x9E3779B97F4A7C15)) >> (64 - nbr_man->orbit_hash_bits);
+  while (nbr_man->orbit_hash_gen[slot] == nbr_man->orbit_gen) {
+    if (nbr_man->orbit_hash_key[slot] == key)
+      return false;
+    slot = (slot + 1) & mask;
+  }
+  nbr_man->orbit_hash_gen[slot] = nbr_man->orbit_gen;
+  nbr_man->orbit_hash_key[slot] = key;
+  return true;
+}
+
 // The orbit of the line of nbr_man->iso_vec under the automorphisms nbr_man->auts, whose lines are ordered by
 // their vectors whose first nonzero coordinate is 1, under vector_cmp. Sets nbr_man->iso_vec to that vector of
 // its line. Returns 0 when another line of the orbit is less than that of nbr_man->iso_vec, and the size of the
@@ -284,44 +318,45 @@ static slong nbr_aut_orbit(neighbor_manager_t nbr_man, slong* orbit_aut)
   const Z64* inv;
   Z64 p;
   W64 key, key0;
-  W64* orbit_key;
   vector_t* orbit;
   vector_t g_vec;
   slong i, j, orb_size, stab_size;
   int vec_cmp, pivot;
+  Z64 c;
 
   p = nbr_man->p;
   vector_mod_p(nbr_man->iso_vec, p);
-  normalize_mod_p(nbr_man->iso_vec, p);
 
   inv = inverses_mod_p(p);
   stab_size = 0;
   orb_size = 1;
   if (inv != NULL) {
+    // normalize_mod_p, with the inverse from inv
+    for (pivot = 0; (pivot < QF_RANK) && (nbr_man->iso_vec[pivot] == 0); pivot++);
+    assert(pivot < QF_RANK);
+    c = inv[nbr_man->iso_vec[pivot]];
+    for (j = pivot; j < QF_RANK; j++)
+      nbr_man->iso_vec[j] = (nbr_man->iso_vec[j] * c) % p;
     key0 = 0;
     for (j = 0; j < QF_RANK; j++)
       key0 = key0 * (W64)p + (W64)(nbr_man->iso_vec[j]);
-    for (pivot = 0; (pivot < QF_RANK) && (nbr_man->iso_vec[pivot] == 0); pivot++);
-    assert(pivot < QF_RANK);
-    orbit_key = (orbit_aut == NULL) ? NULL : nbr_man->orbit_key;
+    if (orbit_aut != NULL)
+      orbit_hash_clear(nbr_man);
     for (i = 0; i < nbr_man->num_auts; i++) {
       // without the orbit, a line greater than that of iso_vec is not needed
-      key = line_key(nbr_man->iso_vec, nbr_man->auts[i], nbr_man, inv, pivot, orbit_key == NULL);
+      key = line_key(nbr_man->iso_vec, nbr_man->auts[i], nbr_man, inv, pivot, orbit_aut == NULL);
       if (key < key0)
 	return 0;
       if (key == key0)
 	stab_size++;
-      else if (orbit_key != NULL) {
-	for (j = 1; (j < orb_size) && (orbit_key[j] != key); j++);
-	if (j == orb_size) {
-	  orbit_key[orb_size] = key;
-	  orbit_aut[orb_size] = i;
-	  orb_size++;
-	}
+      else if ((orbit_aut != NULL) && orbit_hash_insert(nbr_man, key)) {
+	orbit_aut[orb_size] = i;
+	orb_size++;
       }
     }
   }
   else {
+    normalize_mod_p(nbr_man->iso_vec, p);
     orbit = (orbit_aut == NULL) ? NULL : (vector_t*)malloc(nbr_man->num_auts * sizeof(vector_t));
     for (i = 0; i < nbr_man->num_auts; i++) {
       square_matrix_mul_vec_left(g_vec, nbr_man->iso_vec, nbr_man->auts[i]);

@@ -577,8 +577,13 @@ void nbr_process_init(neighbor_manager_t nbr_man, const square_matrix_t Q, Z64 p
   memcpy(nbr_man->conj_auts, nbr_aut_cache.conj_auts, nbr_man->num_auts * sizeof(isometry_t));
   nbr_man->aut_cache_gen = nbr_aut_cache.gen;
   nbr_man->orbit_aut = (slong*)malloc(nbr_man->num_auts * sizeof(slong));
-  nbr_man->orbit_key = (W64*)malloc(nbr_man->num_auts * sizeof(W64));
   nbr_process_set_orbit_bias(nbr_man);
+  for (nbr_man->orbit_hash_bits = 1; ((slong)1 << nbr_man->orbit_hash_bits) < 2 * nbr_man->num_auts; )
+    nbr_man->orbit_hash_bits++;
+  // allocated by hecke.c when first used
+  nbr_man->orbit_hash_key = NULL;
+  nbr_man->orbit_hash_gen = NULL;
+  nbr_man->orbit_gen = 0;
 
   return;
 }
@@ -688,7 +693,8 @@ void nbr_process_clear(neighbor_manager_t nbr_man)
   free(nbr_man->auts);
   free(nbr_man->conj_auts);
   free(nbr_man->orbit_aut);
-  free(nbr_man->orbit_key);
+  free(nbr_man->orbit_hash_key);
+  free(nbr_man->orbit_hash_gen);
   return;
 }
 
