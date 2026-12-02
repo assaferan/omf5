@@ -212,32 +212,99 @@ static const Z64* inverses_mod_p(Z64 p)
   return inv;
 }
 
+// x mod p for 0 <= x < 2^32 and 2 <= p < 2^16, with M = floor((2^64 - 1) / p) + 1 (Lemire, Kaser and Kurz,
+// Faster remainder by direct computation, 2019).
+static inline W64 mod_p_fast(W64 x, W64 M, W64 p)
+{
+  return (W64)(((unsigned __int128)(M * x) * p) >> 64);
+}
+
 // The line of v A mod p, for v with coordinates in [0, p), as the integer sum_k w_k p^(QF_RANK - 1 - k), where w
 // is the vector of the line whose first nonzero coordinate is 1 (normalize_mod_p): two lines compare as these
-// vectors do under vector_cmp. inv is inverses_mod_p(p).
-static inline W64 line_key(const vector_t v, const square_matrix_t A, Z64 p, const Z64* inv)
+// vectors do under vector_cmp. inv is inverses_mod_p(p). The key of a line whose first nonzero coordinate is at
+// k is in [p^(QF_RANK - 1 - k), 2 p^(QF_RANK - 1 - k)), so a later first nonzero coordinate is a smaller key. When
+// that coordinate of v A is after min_pivot, returns 0 without finding the key, and when it is before min_pivot
+// and skip_before, returns 2^64 - 1. These are less, and greater, than the key of any line whose first nonzero
+// coordinate is at min_pivot.
+static inline W64 line_key(const vector_t v, const square_matrix_t A, const neighbor_manager_t nbr_man,
+			   const Z64* inv, int min_pivot, bool skip_before)
 {
-  Z64 w[QF_RANK];
-  Z64 c;
-  W64 key;
+  W64 w[QF_RANK];
+  W64 key, M, p, bias;
+  Z64 c, x;
   int i, k;
 
-  for (k = 0; k < QF_RANK; k++) {
-    w[k] = 0;
-    for (i = 0; i < QF_RANK; i++)
-      w[k] += v[i] * A[i][k];
-    w[k] %= p;
-    if (w[k] < 0)
-      w[k] += p;
+  p = (W64)nbr_man->p;
+  if (nbr_man->orbit_fast) {
+    M = nbr_man->orbit_M;
+    bias = nbr_man->orbit_bias;
+    for (k = 0; k < QF_RANK; k++) {
+      x = 0;
+      for (i = 0; i < QF_RANK; i++)
+	x += v[i] * A[i][k];
+      w[k] = mod_p_fast((W64)x + bias, M, p);
+    }
+  }
+  else {
+    M = 0;
+    for (k = 0; k < QF_RANK; k++) {
+      x = 0;
+      for (i = 0; i < QF_RANK; i++)
+	x += v[i] * A[i][k];
+      x %= (Z64)p;
+      w[k] = (W64)((x < 0) ? x + (Z64)p : x);
+    }
   }
   for (k = 0; (k < QF_RANK) && (w[k] == 0); k++);
   assert(k < QF_RANK);
+  if (k > min_pivot)
+    return 0;
+  if ((k < min_pivot) && skip_before)
+    return ~(W64)0;
   c = inv[w[k]];
-  assert((c * w[k]) % p == 1);
+  assert((c * (Z64)w[k]) % (Z64)p == 1);
   key = 1;
-  for (k++; k < QF_RANK; k++)
-    key = key * (W64)p + (W64)((w[k] * c) % p);
+  if (nbr_man->orbit_fast)
+    for (k++; k < QF_RANK; k++)
+      key = key * p + mod_p_fast(w[k] * (W64)c, M, p);
+  else
+    for (k++; k < QF_RANK; k++)
+      key = key * p + (w[k] * (W64)c) % p;
   return key;
+}
+
+// Starts an empty hash set of keys in nbr_man.
+static inline void orbit_hash_clear(neighbor_manager_t nbr_man)
+{
+  if (nbr_man->orbit_hash_key == NULL) {
+    nbr_man->orbit_hash_key = (W64*)malloc(((size_t)1 << nbr_man->orbit_hash_bits) * sizeof(W64));
+    nbr_man->orbit_hash_gen = (W32*)calloc((size_t)1 << nbr_man->orbit_hash_bits, sizeof(W32));
+    nbr_man->orbit_gen = 0;
+  }
+  nbr_man->orbit_gen++;
+  if (nbr_man->orbit_gen == 0) {
+    memset(nbr_man->orbit_hash_gen, 0, ((size_t)1 << nbr_man->orbit_hash_bits) * sizeof(W32));
+    nbr_man->orbit_gen = 1;
+  }
+  return;
+}
+
+// Adds key to the hash set of nbr_man, and returns whether it was not there. The set has fewer than half as
+// many keys as slots.
+static inline bool orbit_hash_insert(neighbor_manager_t nbr_man, W64 key)
+{
+  W64 mask, slot;
+
+  mask = ((W64)1 << nbr_man->orbit_hash_bits) - 1;
+  slot = (key * UINT64_C(0x9E3779B97F4A7C15)) >> (64 - nbr_man->orbit_hash_bits);
+  while (nbr_man->orbit_hash_gen[slot] == nbr_man->orbit_gen) {
+    if (nbr_man->orbit_hash_key[slot] == key)
+      return false;
+    slot = (slot + 1) & mask;
+  }
+  nbr_man->orbit_hash_gen[slot] = nbr_man->orbit_gen;
+  nbr_man->orbit_hash_key[slot] = key;
+  return true;
 }
 
 // The orbit of the line of nbr_man->iso_vec under the automorphisms nbr_man->auts, whose lines are ordered by
@@ -251,41 +318,45 @@ static slong nbr_aut_orbit(neighbor_manager_t nbr_man, slong* orbit_aut)
   const Z64* inv;
   Z64 p;
   W64 key, key0;
-  W64* orbit_key;
   vector_t* orbit;
   vector_t g_vec;
   slong i, j, orb_size, stab_size;
-  int vec_cmp;
+  int vec_cmp, pivot;
+  Z64 c;
 
   p = nbr_man->p;
   vector_mod_p(nbr_man->iso_vec, p);
-  normalize_mod_p(nbr_man->iso_vec, p);
 
   inv = inverses_mod_p(p);
   stab_size = 0;
   orb_size = 1;
   if (inv != NULL) {
+    // normalize_mod_p, with the inverse from inv
+    for (pivot = 0; (pivot < QF_RANK) && (nbr_man->iso_vec[pivot] == 0); pivot++);
+    assert(pivot < QF_RANK);
+    c = inv[nbr_man->iso_vec[pivot]];
+    for (j = pivot; j < QF_RANK; j++)
+      nbr_man->iso_vec[j] = (nbr_man->iso_vec[j] * c) % p;
     key0 = 0;
     for (j = 0; j < QF_RANK; j++)
       key0 = key0 * (W64)p + (W64)(nbr_man->iso_vec[j]);
-    orbit_key = (orbit_aut == NULL) ? NULL : nbr_man->orbit_key;
+    if (orbit_aut != NULL)
+      orbit_hash_clear(nbr_man);
     for (i = 0; i < nbr_man->num_auts; i++) {
-      key = line_key(nbr_man->iso_vec, nbr_man->auts[i], p, inv);
+      // without the orbit, a line greater than that of iso_vec is not needed
+      key = line_key(nbr_man->iso_vec, nbr_man->auts[i], nbr_man, inv, pivot, orbit_aut == NULL);
       if (key < key0)
 	return 0;
       if (key == key0)
 	stab_size++;
-      else if (orbit_key != NULL) {
-	for (j = 1; (j < orb_size) && (orbit_key[j] != key); j++);
-	if (j == orb_size) {
-	  orbit_key[orb_size] = key;
-	  orbit_aut[orb_size] = i;
-	  orb_size++;
-	}
+      else if ((orbit_aut != NULL) && orbit_hash_insert(nbr_man, key)) {
+	orbit_aut[orb_size] = i;
+	orb_size++;
       }
     }
   }
   else {
+    normalize_mod_p(nbr_man->iso_vec, p);
     orbit = (orbit_aut == NULL) ? NULL : (vector_t*)malloc(nbr_man->num_auts * sizeof(vector_t));
     for (i = 0; i < nbr_man->num_auts; i++) {
       square_matrix_mul_vec_left(g_vec, nbr_man->iso_vec, nbr_man->auts[i]);

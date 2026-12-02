@@ -443,13 +443,15 @@ static struct {
   const void* spin_key;
   W64* spin;
   bool* spin_known;
+  W64 max_entry; // the largest absolute value of an entry of the automorphisms
 } nbr_aut_cache = {false};
 
 static void nbr_aut_cache_set(const square_matrix_t Q, const isometry_t isom)
 {
   aut_grp_t grp;
-  int aut_idx;
+  int aut_idx, i, k;
   square_matrix_t aut_tr;
+  W64 entry;
 
   if (nbr_aut_cache.valid) {
     free(nbr_aut_cache.auts);
@@ -478,10 +480,45 @@ static void nbr_aut_cache_set(const square_matrix_t Q, const isometry_t isom)
 
   aut_grp_clear(grp);
 
+  nbr_aut_cache.max_entry = 0;
+  for (aut_idx = 0; aut_idx < nbr_aut_cache.num_auts; aut_idx++)
+    for (i = 0; i < QF_RANK; i++)
+      for (k = 0; k < QF_RANK; k++) {
+        entry = (nbr_aut_cache.auts[aut_idx][i][k] < 0) ? -(W64)nbr_aut_cache.auts[aut_idx][i][k]
+          : (W64)nbr_aut_cache.auts[aut_idx][i][k];
+        if (entry > nbr_aut_cache.max_entry)
+          nbr_aut_cache.max_entry = entry;
+      }
+
   square_matrix_set(nbr_aut_cache.Q, Q);
   isometry_init_set(nbr_aut_cache.isom, isom);
   nbr_aut_cache.valid = true;
 
+  return;
+}
+
+// Sets orbit_fast, orbit_bias and orbit_M of nbr_man (see neighbor.h) from p and the largest entry of the
+// automorphisms, which are those of nbr_aut_cache.
+static void nbr_process_set_orbit_bias(neighbor_manager_t nbr_man)
+{
+  W64 max_entry, bound, p;
+
+  nbr_man->orbit_fast = false;
+  nbr_man->orbit_bias = 0;
+  nbr_man->orbit_M = 0;
+  if ((nbr_man->p < 2) || (nbr_man->p >= (1 << 16)))
+    return;
+  p = (W64)nbr_man->p;
+  max_entry = nbr_aut_cache.max_entry;
+  if (max_entry >= (1 << 20))
+    return;
+  // |sum_i v[i] A[i][k]| <= bound < 2^39
+  bound = QF_RANK * (p - 1) * max_entry;
+  nbr_man->orbit_bias = ((bound + p - 1) / p) * p;
+  if (nbr_man->orbit_bias + bound >= ((W64)1 << 32))
+    return;
+  nbr_man->orbit_M = UINT64_MAX / p + 1;
+  nbr_man->orbit_fast = true;
   return;
 }
 
@@ -540,7 +577,13 @@ void nbr_process_init(neighbor_manager_t nbr_man, const square_matrix_t Q, Z64 p
   memcpy(nbr_man->conj_auts, nbr_aut_cache.conj_auts, nbr_man->num_auts * sizeof(isometry_t));
   nbr_man->aut_cache_gen = nbr_aut_cache.gen;
   nbr_man->orbit_aut = (slong*)malloc(nbr_man->num_auts * sizeof(slong));
-  nbr_man->orbit_key = (W64*)malloc(nbr_man->num_auts * sizeof(W64));
+  nbr_process_set_orbit_bias(nbr_man);
+  for (nbr_man->orbit_hash_bits = 1; ((slong)1 << nbr_man->orbit_hash_bits) < 2 * nbr_man->num_auts; )
+    nbr_man->orbit_hash_bits++;
+  // allocated by hecke.c when first used
+  nbr_man->orbit_hash_key = NULL;
+  nbr_man->orbit_hash_gen = NULL;
+  nbr_man->orbit_gen = 0;
 
   return;
 }
@@ -650,7 +693,8 @@ void nbr_process_clear(neighbor_manager_t nbr_man)
   free(nbr_man->auts);
   free(nbr_man->conj_auts);
   free(nbr_man->orbit_aut);
-  free(nbr_man->orbit_key);
+  free(nbr_man->orbit_hash_key);
+  free(nbr_man->orbit_hash_gen);
   return;
 }
 

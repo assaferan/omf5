@@ -23,9 +23,20 @@ typedef struct {
   isometry_t* conj_auts;
   slong num_auts;
   slong aut_cache_gen; // the automorphisms are those of this generation of the cache in neighbor.c
-  // room for the orbit of a line under the automorphisms (hecke.c), num_auts entries each
+  // room for the orbit of a line under the automorphisms (hecke.c), num_auts entries
   slong* orbit_aut;
-  W64* orbit_key;
+  // When orbit_fast, every sum_i v[i] A[i][k] with 0 <= v[i] < p and A in auts is at least -orbit_bias, and
+  // below 2^32 - orbit_bias, orbit_bias is a multiple of p and p < 2^16, so hecke.c reduces these sums mod p
+  // with orbit_M = floor((2^64 - 1) / p) + 1, by the method of Lemire, Kaser and Kurz, without dividing.
+  bool orbit_fast;
+  W64 orbit_bias;
+  W64 orbit_M;
+  // a hash set of the keys of the lines of an orbit (hecke.c), with 2^orbit_hash_bits >= 2 num_auts slots:
+  // a slot holds a key of the current orbit when its entry of orbit_hash_gen is orbit_gen
+  int orbit_hash_bits;
+  W64* orbit_hash_key;
+  W32* orbit_hash_gen;
+  W32 orbit_gen;
 } neighbor_manager;
 
 typedef neighbor_manager neighbor_manager_t[1];
