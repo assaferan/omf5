@@ -534,44 +534,55 @@ W64 spinor_norm_isom(const spinor_t spinor, const isometry_t isom)
 // residues fit in 31 bits, so that products of two fit in a word.
 #define DET_MOD UWORD(2147483647)
 
+typedef __int128 Z128;
+typedef unsigned __int128 W128;
+
 // |x| as an unsigned word, also for INT64_MIN
 static inline ulong abs_ui(Z64 x)
 {
   return (x < 0) ? (ulong)0 - (ulong)x : (ulong)x;
 }
 
-// The spinor norm of an isometry s/denom which is integral at all the primes of
-// the spinor, as spinor_norm_lowest_terms finds it, in word arithmetic without
-// allocations. It is not used, and false is returned, at the prime 2 when the
-// sign on the deepest part of the radical at 2 is used or the radical modulo 2
-// is of dimension 3, and when the determinant cannot be read as below.
-static bool spinor_norm_isom_fast(W64* norm, const spinor_t spinor, const isometry_t isom)
+// The determinant of s modulo 2^64, as the expansion along the rows of the minors of the last
+// rows, in word arithmetic, which is exact modulo 2^64.
+static ulong square_matrix_det_mod_word(const square_matrix_t s)
 {
-  nmod_t p;
-  ulong mat_q[QF_RANK][QF_RANK], mat_p[QF_RANK][QF_RANK], rad_mat[QF_RANK][QF_RANK];
-  ulong coords[QF_RANK][QF_RANK], evs[64];
-  ulong prod_piv, scale, d5, inv, x, c;
-  slong prime_idx, i, j, k, r, piv[QF_RANK];
-  bool neg;
+  // the sets of columns of each size, as masks, and the minors of the last rows on them, by mask
+  static const int masks[] = {1, 2, 4, 8, 16,
+			      3, 5, 6, 9, 10, 12, 17, 18, 20, 24,
+			      7, 11, 13, 14, 19, 21, 22, 25, 26, 28,
+			      15, 23, 27, 29, 30,
+			      31};
+  static const int start[] = {0, 5, 15, 25, 30, 31};
+  ulong minor[1 << QF_RANK];
+  ulong v, term;
+  int r, n, m, c, t;
 
-  if (spinor->num_primes == 0) {
-    *norm = 0;
-    return true;
-  }
-  if ((isom->denom == 0) || (spinor->num_primes > 64))
-    return false;
-  for (prime_idx = 0; prime_idx < spinor->num_primes; prime_idx++) {
-    p = spinor->primes[prime_idx];
-    r = nmod_mat_nrows(spinor->rads[prime_idx]);
-    if ((p.n == 4) && ((fmpz_mat_ncols(spinor->deep_2) != 0) || (r != 1)))
-      return false;
-    if (isom->denom % (Z64)spinor_prime(spinor, prime_idx) == 0)
-      return false;
-  }
+  for (r = QF_RANK - 1, n = 0; r >= 0; r--, n++)
+    for (m = start[n]; m < start[n + 1]; m++) {
+      v = 0;
+      t = 0;
+      for (c = 0; c < QF_RANK; c++)
+	if ((masks[m] >> c) & 1) {
+	  term = (ulong)(s[r][c]) * ((n == 0) ? UWORD(1) : minor[masks[m] ^ (1 << c)]);
+	  v = (t & 1) ? v - term : v + term;
+	  t++;
+	}
+      minor[masks[m]] = v;
+    }
+  return minor[(1 << QF_RANK) - 1];
+}
 
-  // The sign of the determinant of s/denom, from that of s modulo the prime DET_MOD by
-  // elimination without division: each step multiplies the rows below the pivot by it, so the
-  // product of the pivots is det(s) times the product of the powers of the pivots it records.
+// The sign of the determinant of s/denom, from that of s modulo the prime DET_MOD by
+// elimination without division: each step multiplies the rows below the pivot by it, so the
+// product of the pivots is det(s) times the product of the powers of the pivots it records.
+// Sets *neg to whether it is -1, and returns false when it cannot be read so.
+static bool spinor_det_sign_mod(bool* neg, const isometry_t isom)
+{
+  ulong mat_q[QF_RANK][QF_RANK];
+  ulong prod_piv, scale, d5, x, c;
+  slong i, j, k;
+
   for (i = 0; i < QF_RANK; i++)
     for (j = 0; j < QF_RANK; j++) {
       x = abs_ui(isom->s[i][j]) % DET_MOD;
@@ -608,7 +619,55 @@ static bool spinor_norm_isom_fast(W64* norm, const spinor_t spinor, const isomet
   d5 = (d5 * scale) % DET_MOD;
   if ((d5 == 0) || ((prod_piv != d5) && (prod_piv != DET_MOD - d5)))
     return false;
-  neg = (prod_piv != d5);
+  *neg = (prod_piv != d5);
+  return true;
+}
+
+
+
+// The spinor norm of an isometry s/denom which is integral at all the primes of
+// the spinor, as spinor_norm_lowest_terms finds it, in word arithmetic without
+// allocations. It is not used, and false is returned, at the prime 2 when the
+// sign on the deepest part of the radical at 2 is used or the radical modulo 2
+// is of dimension 3, and when the determinant cannot be read as below.
+static bool spinor_norm_isom_fast(W64* norm, const spinor_t spinor, const isometry_t isom)
+{
+  nmod_t p;
+  ulong mat_p[QF_RANK][QF_RANK], rad_mat[QF_RANK][QF_RANK];
+  ulong coords[QF_RANK][QF_RANK], evs[64];
+  ulong d5, inv, x, c;
+  Z128 sum;
+  W128 usum;
+  slong prime_idx, i, j, k, r, piv[QF_RANK];
+  bool neg;
+
+  if (spinor->num_primes == 0) {
+    *norm = 0;
+    return true;
+  }
+  if ((isom->denom == 0) || (spinor->num_primes > 64))
+    return false;
+  for (prime_idx = 0; prime_idx < spinor->num_primes; prime_idx++) {
+    p = spinor->primes[prime_idx];
+    r = nmod_mat_nrows(spinor->rads[prime_idx]);
+    if ((p.n == 4) && ((fmpz_mat_ncols(spinor->deep_2) != 0) || (r != 1)))
+      return false;
+    if (isom->denom % (Z64)spinor_prime(spinor, prime_idx) == 0)
+      return false;
+  }
+
+  // The sign of the determinant of s/denom: det(s) = +-denom^5, and the two are told apart modulo 2^64
+  // unless 2 denom^5 is 0 there, that is unless 2^13 divides denom.
+  d5 = (ulong)(isom->denom);
+  d5 = d5 * d5 * d5 * d5 * d5;
+  if ((d5 << 1) != 0) {
+    x = square_matrix_det_mod_word(isom->s);
+    if ((x != d5) && (x != (ulong)0 - d5))
+      return false;
+    neg = (x != d5);
+  }
+  else if (!spinor_det_sign_mod(&neg, isom))
+    return false;
 
   for (prime_idx = 0; prime_idx < spinor->num_primes; prime_idx++) {
     p = spinor->primes[prime_idx];
@@ -618,29 +677,36 @@ static bool spinor_norm_isom_fast(W64* norm, const spinor_t spinor, const isomet
     inv = n_invmod(x, p.n);
     if ((isom->denom < 0) != neg)
       inv = nmod_neg(inv, p);
-    // s modulo p, reduced with the precomputed inverse of p rather than by division
-    for (i = 0; i < QF_RANK; i++)
-      for (j = 0; j < QF_RANK; j++) {
-	NMOD_RED(x, abs_ui(isom->s[i][j]), p);
-	mat_p[i][j] = ((isom->s[i][j] < 0) && (x != 0)) ? p.n - x : x;
-      }
-    // the images of the basis of the radical, rads * mat_p^t, times inv; a sum of QF_RANK
-    // products of residues fits in a word when p < 2^30, and is reduced once
-    for (i = 0; i < r; i++)
-      for (j = 0; j < QF_RANK; j++) {
-	if (p.n < (UWORD(1) << 30)) {
-	  c = 0;
+    // the images of the basis of the radical, rads * s^t mod p, times inv. When p < 2^60, a sum of
+    // QF_RANK products of an entry of s and a residue fits in 128 bits, and is reduced once.
+    if (p.n < (UWORD(1) << 60)) {
+      for (i = 0; i < r; i++)
+	for (j = 0; j < QF_RANK; j++) {
+	  sum = 0;
 	  for (k = 0; k < QF_RANK; k++)
-	    c += nmod_mat_entry(spinor->rads[prime_idx], i, k) * mat_p[j][k];
-	  NMOD_RED(c, c, p);
+	    sum += (Z128)(nmod_mat_entry(spinor->rads[prime_idx], i, k)) * (Z128)(isom->s[j][k]);
+	  usum = (sum < 0) ? -(W128)sum : (W128)sum;
+	  c = n_ll_mod_preinv((ulong)(usum >> 64), (ulong)usum, p.n, p.ninv);
+	  if ((sum < 0) && (c != 0))
+	    c = p.n - c;
+	  rad_mat[i][j] = nmod_mul(c, inv, p);
 	}
-	else {
+    }
+    else {
+      // s modulo p, reduced with the precomputed inverse of p rather than by division
+      for (i = 0; i < QF_RANK; i++)
+	for (j = 0; j < QF_RANK; j++) {
+	  NMOD_RED(x, abs_ui(isom->s[i][j]), p);
+	  mat_p[i][j] = ((isom->s[i][j] < 0) && (x != 0)) ? p.n - x : x;
+	}
+      for (i = 0; i < r; i++)
+	for (j = 0; j < QF_RANK; j++) {
 	  c = 0;
 	  for (k = 0; k < QF_RANK; k++)
 	    c = nmod_add(c, nmod_mul(nmod_mat_entry(spinor->rads[prime_idx], i, k), mat_p[j][k], p), p);
+	  rad_mat[i][j] = nmod_mul(c, inv, p);
 	}
-	rad_mat[i][j] = nmod_mul(c, inv, p);
-      }
+    }
     if (p.n == 4) {
       // the radical modulo 2 is a line
       j = spinor->pivots[prime_idx];
