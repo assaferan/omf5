@@ -48,6 +48,7 @@ DBG_LD_FLAGS = ${ALL_LD_FLAGS}
 
 SOURCES = arith.c
 SOURCES += aut_grp.c
+SOURCES += canonical.c
 SOURCES += decomposition.c
 SOURCES += eigenvalues.c
 SOURCES += embeddings.c
