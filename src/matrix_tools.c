@@ -671,7 +671,19 @@ void _swap(int* pos, int i, int j)
   return;
 }
 
-void sort(int* values, int* pos, int n)
+static inline void swap_z64(Z64* values, int i, int j)
+{
+  Z64 tmp;
+
+  tmp = values[i];
+  values[i] = values[j];
+  values[j] = tmp;
+
+  return;
+}
+
+// Sorts pos by values, which are the diagonal entries of a gram matrix, so may be 2^31 or more.
+void sort(Z64* values, int* pos, int n)
 {
   int cmp, i, j, k;
   int sorting_network_5_idx1[9] = {1,3,1,2,1,3,2,4,3};
@@ -730,23 +742,23 @@ void sort(int* values, int* pos, int n)
     // It is the minimal number of comparisons, but we might be able to save on swaps.
     if (values[0] > values[1]) {
       _swap(pos, 0, 1);
-      _swap(values, 0, 1);
+      swap_z64(values, 0, 1);
     }
     if (values[2] > values[3]) {
       _swap(pos, 2, 3);
-      _swap(values, 2, 3);
+      swap_z64(values, 2, 3);
     }
     if (values[0] > values[2]) {
       _swap(pos, 0, 2);
-      _swap(values, 0, 2);
+      swap_z64(values, 0, 2);
     }
     if (values[1] > values[3]) {
       _swap(pos, 1, 3);
-      _swap(values, 1, 3);
+      swap_z64(values, 1, 3);
     }
     if (values[1] > values[2]) {
       _swap(pos, 1, 2);
-      _swap(values, 1, 2);
+      swap_z64(values, 1, 2);
     }
     break;
 
@@ -758,7 +770,7 @@ void sort(int* values, int* pos, int n)
       k = sorting_network_5_idx2[i]-1;
       if (values[j] > values[k]) {
 	_swap(pos, j, k);
-	_swap(values, j, k);
+	swap_z64(values, j, k);
       }
     }
     break;
@@ -853,7 +865,7 @@ static long greedy_passes_left = -1;
 
 bool greedy(square_matrix_t gram, isometry_t s, int dim)
 {
-  int perm_norm[QF_RANK];
+  Z64 perm_norm[QF_RANK];
   int perm[QF_RANK];
   int i;
 
@@ -1375,7 +1387,8 @@ static inline bool sub_mul_fits(Z64* res, Z64 a, Z64 m, Z64 b)
 
 bool pair_reduce(square_matrix_t gram, isometry_t s)
 {
-  int perm_norm[QF_RANK], perm[QF_RANK];
+  Z64 perm_norm[QF_RANK];
+  int perm[QF_RANK];
   int i, j, k, steps;
   bool changed;
   Z64 m, qii, qij, t, u;
@@ -1384,7 +1397,7 @@ bool pair_reduce(square_matrix_t gram, isometry_t s)
     for (i = 0; i < QF_RANK; i++) {
       if ((gram[i][i] <= 0) || (gram[i][i] > INT_MAX))
 	return false;
-      perm_norm[i] = (int)gram[i][i];
+      perm_norm[i] = gram[i][i];
       perm[i] = i;
     }
     sort(perm_norm, perm, QF_RANK);

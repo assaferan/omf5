@@ -1158,6 +1158,29 @@ static STATUS test_greedy_checked_of(const Z64* Q_coeffs, Z64 max_diag)
   return ret;
 }
 
+// Tests greedy on 2 times the identity in the basis e0 + 40000 e1, e1, ..., e4, whose first norm,
+// 3200000002, is between 2^31 and 2^32: greedy sorted the basis by the norms truncated to an int, in
+// which it is negative, so it never ended, and greedy_reduce_try gave up after 100000 passes.
+static STATUS test_greedy_large_diag()
+{
+  square_matrix_t Q;
+  int i, j;
+  bool is_ok;
+
+  square_matrix_zero(Q);
+  for (i = 0; i < QF_RANK; i++)
+    Q[i][i] = 2;
+  Q[0][0] = 3200000002;
+  Q[0][1] = Q[1][0] = 80000;
+
+  is_ok = greedy_reduce_try(Q);
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++)
+      is_ok = is_ok && (Q[i][j] == ((i == j) ? 2 : 0));
+
+  return is_ok ? SUCCESS : FAIL;
+}
+
 STATUS test_reduce()
 {
   STATUS ret;
@@ -1206,6 +1229,7 @@ STATUS test_reduce()
   ret |= test_greedy_checked_of(Q2_19, 16);
   ret |= test_greedy_checked_of(Q2_31, 16);
   ret |= test_greedy_checked_of(Q2_31b, 16);
+  ret |= test_greedy_large_diag();
 
   return ret;
 }
