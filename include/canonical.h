@@ -45,8 +45,9 @@
  *                                   a reduced q.
  *
  * Returns:
- *     + (bool) - false when the arithmetic would not fit in 64 bits;
- *                then canon and num_auts are not set
+ *     + (bool) - false when the arithmetic would not fit in 64 bits,
+ *                or the search is too long (in a basis far from
+ *                reduced); then canon and num_auts are not set
  *
  **********************************************************************
  */
@@ -70,8 +71,8 @@ bool square_matrix_canonical_form(square_matrix_t canon, slong* num_auts, const 
  *                                   definite lattice
  *
  * Returns:
- *     + (bool) - false when the arithmetic would not fit in 64 bits;
- *                then canon, basis and num_auts are not set
+ *     + (bool) - false as for square_matrix_canonical_form; then canon,
+ *                basis and num_auts are not set
  *
  **********************************************************************
  */

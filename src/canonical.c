@@ -523,7 +523,7 @@ static void canon_last(canon_t* c, const Z64* cof, int len)
       }
       if (c->have_best && (canon_seq_cmp(c->seq, c->best, len + N) > 0))
 	continue;
-      // |w|, |x_k| and the entries of b_k are at most CANON_MAX_VEC
+      // |w|, |x_k| and the entries of b_k are at most CANON_MAX_VEC = 2^16, so the entries are below 2^35
       for (k = 0; k < N; k++) {
 	c->basis[N-1][k] = w[k];
 	for (j = 0; j < N-1; j++)

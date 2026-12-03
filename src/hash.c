@@ -416,15 +416,17 @@ int hash_table_indexof(const hash_table_t table, const square_matrix_t key, int 
     isometry_clear(s);
     is_reduced = true;
   }
-  // the class is found by the canonical gram matrices when they can be used
-  offset = canon_index_find(NULL, table, key_copy);
-  if (offset != -2) {
-    (*isom_time) += clock() - cputime;
-    assert(offset >= 0);
-    return offset;
-  }
   value = hash_form(key_copy, table->theta_prec);
   (*theta_time) += clock() - cputime;
+  // when the hash does not determine the class, it is found by the canonical gram matrices if they can
+  // be used, and otherwise by the isometry tests
+  if (check_isom || (table->counts[value & table->mask] > 1)) {
+    cputime = clock();
+    offset = canon_index_find(NULL, table, key_copy);
+    (*isom_time) += clock() - cputime;
+    if (offset >= 0)
+      return offset;
+  }
   index = value & table->mask;
   i = 0;
   while (i < table->counts[value & table->mask]) {
@@ -463,9 +465,9 @@ int hash_table_indexof(const hash_table_t table, const square_matrix_t key, int 
 //
 // The neighbors of the lattices of a genus reduce to few forms: at D = 148 and the weight (2, 1), 4.4
 // million neighbors with -prec=100 reduce to 397 forms. The class of a form is unique, and the isometry
-// which is_isometric finds from it to a key of the table depends only on the two forms, so the cache
-// keeps, for each reduced form found, the offset of its class and that isometry: the lookup then gives
-// what the search gives. It holds at most ISOM_CACHE_MAX forms (about 35 MB), and is cleared with the table.
+// found from it to a key of the table (by the canonical gram matrices, or by is_isometric) depends only
+// on the two forms, so the cache keeps, for each reduced form found, the offset of its class and that
+// isometry: the lookup then gives what the search gives. It holds at most ISOM_CACHE_MAX forms (about 35 MB), and is cleared with the table.
 // is_isometric gives CARAT no automorphisms, so its search does not use rand() and depends on nothing but
 // the two forms; if it is ever given generators of a group, the cache has to be checked again.
 
@@ -596,7 +598,9 @@ static void isom_cache_add(void* const* cache, slong max, const square_matrix_t 
 //
 // Two lattices are isometric exactly when they have the same canonical gram matrix (canonical.c), and the
 // bases giving it give an isometry between them, so a key is looked up without its theta series and the
-// isometry tests. The index keeps, for each key of the table, its canonical gram matrix and the inverse
+// isometry tests. The isometry differs from the one is_isometric finds by an automorphism of the key of
+// the table, which does not change the Hecke matrices (their spaces are invariant under the
+// automorphisms). The index keeps, for each key of the table, its canonical gram matrix and the inverse
 // of the isometry from the key to it. It is built at the first lookup, again when keys were added since,
 // and is not used when the canonical gram matrix of a key cannot be found.
 
@@ -681,6 +685,8 @@ static const canon_index_struct* canon_index_get(const hash_table_t table)
     isometry_init_set_square_matrix(isom, basis, 1);
     isometry_muleq_left(isom, t);
     isometry_inv(&(C->isoms[offset]), isom);
+    isometry_clear(isom);
+    isometry_clear(t);
   }
   *(void**)&(table->canon_index) = C;
 
@@ -747,20 +753,20 @@ int hash_table_index_and_isom(const hash_table_t table, const square_matrix_t ke
     (*theta_time) += clock() - cputime;
     return offset;
   }
+  // by the canonical gram matrices when they can be used; when they do not find the key, the search
+  // below decides
   offset = canon_index_find(isom, table, key_copy);
-  if (offset != -2) {
+  if (offset >= 0) {
     (*isom_time) += clock() - cputime;
-    if (offset >= 0) {
-      (*num_isom)++;
-      isom_cache_add(&(table->isom_cache), ISOM_CACHE_MAX, key_copy, offset, isom);
-      if (table->red_on_isom)
-	isometry_muleq_left(isom, s);
-#ifdef DEBUG_LEVEL_FULL
-      assert(isometry_is_isom(isom, key, table->keys[offset]));
-#endif // DEBUG_LEVEL_FULL
-    }
-    if (table->red_on_isom)
+    (*num_isom)++;
+    isom_cache_add(&(table->isom_cache), ISOM_CACHE_MAX, key_copy, offset, isom);
+    if (table->red_on_isom) {
+      isometry_muleq_left(isom, s);
       isometry_clear(s);
+    }
+#ifdef DEBUG_LEVEL_FULL
+    assert(isometry_is_isom(isom, key, table->keys[offset]));
+#endif // DEBUG_LEVEL_FULL
     return offset;
   }
   value = hash_form(key_copy, table->theta_prec);
