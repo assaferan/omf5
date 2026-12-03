@@ -34,7 +34,12 @@
 
    The bounds below keep the arithmetic in 64 bits: with the entries of q at most CANON_MAX_GRAM, and those
    of the vectors, P and w at most CANON_MAX_VEC, the products in the search fit. The closest vector
-   problem, whose terms are larger, is computed in 128 bits. When a bound is exceeded, the search fails. */
+   problem, whose terms are larger, is computed in 128 bits. When a bound is exceeded, the search fails.
+   It also fails after CANON_MAX_NODES nodes of the enumeration of the short vectors, which in a basis far
+   from reduced may otherwise take very long.
+
+   Changing the sign of every vector of a basis does not change its gram matrix, so b_0 is only taken with
+   one sign, and the bases found are counted twice. */
 
 #define N QF_RANK
 #define SEQ_LEN (N * (N + 1) / 2)
@@ -43,6 +48,7 @@
 #define CANON_MAX_VEC (((Z64)1) << 16)
 #define CANON_MAX_BOUND (((Z64)1) << 40)
 #define CANON_MAX_VECS (1 << 16)
+#define CANON_MAX_NODES (1 << 22)
 #define CANON_MAX_MINS 256
 #define CANON_MAX_RECENTER 8
 
@@ -56,6 +62,7 @@ typedef struct {
   const Z64 (*q)[N];
   canon_vec_t* vecs;
   int num_vecs, cap_vecs;
+  slong num_nodes;
   Z64 bound;
   Z64 basis[N][N];
   Z64 qb[N][N];   // q basis[i]
@@ -93,6 +100,10 @@ static void canon_vecs_rec(canon_t* c, double A[N][N], int i, Z64* x, double par
   Z64 xi, t;
   int j, k, nz;
 
+  if (++(c->num_nodes) > CANON_MAX_NODES) {
+    c->overflow = true;
+    return;
+  }
   center = 0;
   for (j = i+1; j < N; j++)
     center -= A[i][j] * (double)x[j];
@@ -123,7 +134,12 @@ static void canon_vecs_rec(canon_t* c, double A[N][N], int i, Z64* x, double par
 	return;
       }
       c->cap_vecs *= 2;
-      c->vecs = (canon_vec_t*)realloc(c->vecs, c->cap_vecs * sizeof(canon_vec_t));
+      s = (canon_vec_t*)realloc(c->vecs, c->cap_vecs * sizeof(canon_vec_t));
+      if (s == NULL) {
+	c->overflow = true;
+	return;
+      }
+      c->vecs = s;
     }
     s = c->vecs + c->num_vecs;
     for (j = 0; j < N; j++) {
@@ -178,6 +194,7 @@ static void canon_vecs(canon_t* c)
   for (i = 0; i < N; i++)
     x[i] = 0;
   c->num_vecs = 0;
+  c->num_nodes = 0;
   canon_vecs_rec(c, A, N-1, x, 0);
   if (!c->overflow)
     qsort(c->vecs, c->num_vecs, sizeof(canon_vec_t), canon_vec_cmp);
@@ -547,7 +564,7 @@ static void canon_dfs(canon_t* c, int i, int len, const Z64 P[N][N], int start)
       c->overflow = true;
       return;
     }
-    for (s = 1; s >= -1; s -= 2) {
+    for (s = 1; s >= ((i == 0) ? 1 : -1); s -= 2) {
       for (j = 0; j < N; j++) {
 	c->basis[i][j] = s * c->vecs[a].v[j];
 	c->qb[i][j] = s * c->vecs[a].qv[j];
@@ -572,7 +589,7 @@ bool square_matrix_canonical_form(square_matrix_t canon, slong* num_auts, const 
 
   for (i = 0; i < N; i++)
     for (j = 0; j < N; j++)
-      if (canon_abs(q[i][j]) > CANON_MAX_GRAM)
+      if ((q[i][j] > CANON_MAX_GRAM) || (q[i][j] < -CANON_MAX_GRAM))
 	return false;
 
   c.q = (const Z64 (*)[N])q;
@@ -589,6 +606,8 @@ bool square_matrix_canonical_form(square_matrix_t canon, slong* num_auts, const 
   c.bound = d[N-2];
   c.cap_vecs = 64;
   c.vecs = (canon_vec_t*)malloc(c.cap_vecs * sizeof(canon_vec_t));
+  if (c.vecs == NULL)
+    return false;
   c.overflow = false;
   for (i = 0; i < N; i++)
     for (j = 0; j < N; j++)
@@ -624,7 +643,7 @@ bool square_matrix_canonical_form(square_matrix_t canon, slong* num_auts, const 
       canon[i][j] = c.best[pos++];
     }
   }
-  *num_auts = c.count;
+  *num_auts = 2 * c.count;
 
   return true;
 }

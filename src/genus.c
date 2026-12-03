@@ -332,19 +332,27 @@ static void red_set_add(red_set_t* set, const square_matrix_t q)
 
 #define CANON_SET_MAX_BITS 30
 
-// the canonical gram matrix of the lattice of q, from its greedy reduction red
+// the canonical gram matrix of the lattice of red, the result of greedy_reduce_try. When greedy did not
+// reduce it, it is reduced as in hash_form.
 static bool genus_canonical_form(square_matrix_t canon, const square_matrix_t red)
 {
+  square_matrix_t q;
   slong num_auts;
 
-  return square_matrix_canonical_form(canon, &num_auts, red);
+  if (!square_matrix_is_far_from_reduced(red))
+    return square_matrix_canonical_form(canon, &num_auts, red);
+  square_matrix_set(q, red);
+  square_matrix_reduce(q);
+
+  return square_matrix_canonical_form(canon, &num_auts, q);
 }
 
 /* The search for the classes of the genus of q by neighbors, into slow_genus (initialized here) and
    genus->isoms, until their mass is mass (h = -1) or there are h of them. With canonical, a neighbor is in a
    class found already when it has the canonical gram matrix of one; otherwise, when it is isometric to one
    with the same hash. Both are exactly when it is isometric to one, so the classes, their order and their
-   isometries are the same. Returns false when a canonical gram matrix could not be found; the search then
+   isometries are the same. Returns false when a canonical gram matrix could not be found, or the classes
+   found by them have more than the mass (which would mean two of them are isometric); the search then
    stops, and runs again without canonical. */
 static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_matrix_t q, int h,
 			 const fmpq_t mass, size_t genus_size, bool canonical)
@@ -535,7 +543,11 @@ static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_ma
 	    // 1 / #Aut(nbr), which the table keeps
 	    fmpq_set(mass_form, slow_genus->probs[slow_genus->num_stored-1]);
 	    fmpq_add(acc_mass, acc_mass, mass_form);
-	    if (h == -1)
+	    if (canonical && (fmpq_cmp(acc_mass, mass) > 0)) {
+	      failed = true;
+	      genus_full = true;
+	    }
+	    else if (h == -1)
 	      genus_full = mass_is_reached(acc_mass, mass);
 	    else
 	      genus_full = (h == slow_genus->num_stored);
