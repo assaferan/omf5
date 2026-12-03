@@ -194,19 +194,23 @@ matrix_TYP* minkowski_reduce(matrix_TYP* Q);
  * Returns:
  *     + gram (square_matrix_t) - the reduced gram matrix
  *     + s (isometry_t) - a basis in which the lattice has this gram matrix
+ *     + (bool) - false when greedy finds that its arithmetic, which is
+ *                modulo 2^64, has overflowed, and then stops. It does not
+ *                find every overflow: with true, gram and s may still be
+ *                wrong, and greedy_checked checks them.
  *
  ***************************************************************************
  */
 
-void greedy(square_matrix_t gram, isometry_t s, int dim);
+bool greedy(square_matrix_t gram, isometry_t s, int dim);
 
 /****************************************************************************
  *
  * Function: greedy_checked
  *
  * Description: greedy(gram, s, QF_RANK), whose arithmetic is checked
- *              afterwards. greedy works with 64 bits and does not check
- *              them, so in a basis far from reduced it can overflow and
+ *              afterwards. greedy works modulo 2^64 and checks only in part
+ *              for overflow, so in a basis far from reduced it can overflow and
  *              return a matrix which is not a gram matrix of the lattice,
  *              or need a number of passes of the order of the entries. It
  *              is stopped after 100000 passes (reduced lattices and their

@@ -376,16 +376,21 @@ void square_matrix_muleq_left(square_matrix_t matR, const square_matrix_t matL)
   return;
 }
 
+// The arithmetic is modulo 2^64: greedy calls this, and may overflow (its callers check its result).
 void square_matrix_mul_vec_left(vector_t prod, const vector_t vec, const square_matrix_t mat)
 {
+  W64 sum[QF_RANK];
   int i, j;
 
   for (j = 0; j < QF_RANK; j++)
-    prod[j] = 0;
+    sum[j] = 0;
   
   for (i = 0; i < QF_RANK; i++)
     for (j = 0; j < QF_RANK; j++)
-      prod[j] += vec[i]*mat[i][j];
+      sum[j] += (W64)vec[i]*(W64)mat[i][j];
+
+  for (j = 0; j < QF_RANK; j++)
+    prod[j] = (Z64)sum[j];
   
   return;
 }
