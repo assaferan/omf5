@@ -187,13 +187,14 @@ int hash_table_add(hash_table_t table, const square_matrix_t key);
  *
  * Function: hash_table_get_key
  *
- * Description: Given a gram matrix of a lattice, obtain a gram
+ * Description: Given the hash of a lattice, obtain a gram
  *              matrix of a lattice stored in the table, with the same
  *              hash value. (not necessarily isometric)
  *
  * Arguments:
  *     + table (const hash_table_t) - the hash table
- *     + key (const square_matrix_t) - the gram matrix of the lattice
+ *     + value (hash_t) - the hash of the lattice, hash_form(key,
+ *                        table->theta_prec) for its gram matrix key
  *     + index (int*) - a pointer for resolving collisions,
  *                      which points to the first index in the table
  *                      from which to search (for the
@@ -207,7 +208,12 @@ int hash_table_add(hash_table_t table, const square_matrix_t key);
  **********************************************************************
  */
 
-bool hash_table_get_key(square_matrix_t new_key, const hash_table_t table, const square_matrix_t key, int* index);
+bool hash_table_get_key(square_matrix_t new_key, const hash_table_t table, hash_t value, int* index);
+
+/* Add a lattice with the hash val to the table, when it is known not to be isometric to any lattice of
+   the table with this hash (hash_table_get_key found none). It takes the place hash_table_add would give
+   it, without its isometry tests. */
+void hash_table_add_new(hash_table_t table, const square_matrix_t key, hash_t val);
 
 /**********************************************************************
  *
