@@ -90,6 +90,22 @@ void isometry_drop_inv(isometry_t isom)
   return;
 }
 
+// The largest absolute value of an entry of mat, as a W64 (so that it is defined for INT64_MIN).
+static inline W64 square_matrix_max_abs(const square_matrix_t mat)
+{
+  W64 max, a;
+  int i, j;
+
+  max = 0;
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      a = (mat[i][j] < 0) ? -(W64)mat[i][j] : (W64)mat[i][j];
+      max = (a > max) ? a : max;
+    }
+
+  return max;
+}
+
 /* Sets prod / prod_denom to the product of matL / denomL and matR / denomR.
    The numerators and the denominators are 64 bit integers. When the products
    of the numerators and of the denominators fit in them, these are the
@@ -112,13 +128,27 @@ static void rational_matrix_mul(square_matrix_t prod, Z64* prod_denom,
   bool fits;
 
   fits = !__builtin_mul_overflow(denomL, denomR, &res_denom);
-  for (i = 0; fits && (i < QF_RANK); i++)
-    for (j = 0; fits && (j < QF_RANK); j++) {
-      res[i][j] = 0;
-      for (k = 0; fits && (k < QF_RANK); k++)
-	fits = !__builtin_mul_overflow(matL[i][k], matR[k][j], &term) &&
-	  !__builtin_add_overflow(res[i][j], term, &(res[i][j]));
+  // the product of two W64 fits in 128 bits
+  if (fits && ((unsigned __int128)square_matrix_max_abs(matL) * square_matrix_max_abs(matR)
+	       <= (unsigned __int128)(INT64_MAX / QF_RANK))) {
+    // no sum of QF_RANK products of entries overflows, so these need no checks (and are the same)
+    for (i = 0; i < QF_RANK; i++) {
+      for (j = 0; j < QF_RANK; j++)
+	res[i][j] = 0;
+      for (k = 0; k < QF_RANK; k++)
+	for (j = 0; j < QF_RANK; j++)
+	  res[i][j] += matL[i][k] * matR[k][j];
     }
+  }
+  else {
+    for (i = 0; fits && (i < QF_RANK); i++)
+      for (j = 0; fits && (j < QF_RANK); j++) {
+	res[i][j] = 0;
+	for (k = 0; fits && (k < QF_RANK); k++)
+	  fits = !__builtin_mul_overflow(matL[i][k], matR[k][j], &term) &&
+	    !__builtin_add_overflow(res[i][j], term, &(res[i][j]));
+      }
+  }
 
   if (!fits) {
     fmpz_mat_init_set_square_matrix(L, matL);
