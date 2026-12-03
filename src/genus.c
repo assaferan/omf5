@@ -266,11 +266,6 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
   fmpz_mat_init(nbr_isom, QF_RANK, QF_RANK);
   fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
 #endif // NBR_DATA
-  
-#ifdef NBR_DATA
-  fmpz_mat_init(nbr_isom, QF_RANK, QF_RANK);
-  fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
-#endif // NBR_DATA
 
   // the neighbors of a lattice and its isometries are computed only for a positive definite one
   if (!square_matrix_is_positive_definite(q)) {
