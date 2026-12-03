@@ -53,4 +53,30 @@
 
 bool square_matrix_canonical_form(square_matrix_t canon, slong* num_auts, const square_matrix_t q);
 
+/**********************************************************************
+ *
+ * Function: square_matrix_canonical_form_basis
+ *
+ * Description: The same as square_matrix_canonical_form, with a basis
+ *              giving the canonical gram matrix.
+ *
+ * Arguments:
+ *     + canon (square_matrix_t) - the canonical gram matrix
+ *     + basis (square_matrix_t) - a basis, as columns, with
+ *                                 basis^t * q * basis = canon: an isometry
+ *                                 from q to canon
+ *     + num_auts (slong*) - the order of the automorphism group of q
+ *     + q (const square_matrix_t) - the gram matrix of a positive
+ *                                   definite lattice
+ *
+ * Returns:
+ *     + (bool) - false when the arithmetic would not fit in 64 bits;
+ *                then canon, basis and num_auts are not set
+ *
+ **********************************************************************
+ */
+
+bool square_matrix_canonical_form_basis(square_matrix_t canon, square_matrix_t basis, slong* num_auts,
+					const square_matrix_t q);
+
 #endif // __CANONICAL_H__

@@ -87,6 +87,8 @@ typedef struct {
   void* isom_cache;
   // the same for the forms of pair_reduce, used by hash_table_index_and_isom_pair (hash.c)
   void* pair_cache;
+  // the canonical gram matrices of the keys, by which the keys are looked up (hash.c)
+  void* canon_index;
 } hash_table;
 
 typedef hash_table hash_table_t[1];

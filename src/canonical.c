@@ -68,6 +68,7 @@ typedef struct {
   Z64 qb[N][N];   // q basis[i]
   Z64 seq[SEQ_LEN];
   Z64 best[SEQ_LEN];
+  Z64 best_basis[N][N];
   bool have_best;
   slong count;
   bool incomplete;
@@ -301,6 +302,7 @@ static void canon_leaf(canon_t* c)
   cmp = c->have_best ? canon_seq_cmp(c->seq, c->best, SEQ_LEN) : -1;
   if (cmp < 0) {
     memcpy(c->best, c->seq, sizeof(c->best));
+    memcpy(c->best_basis, c->basis, sizeof(c->best_basis));
     c->have_best = true;
     c->count = 1;
   }
@@ -521,6 +523,13 @@ static void canon_last(canon_t* c, const Z64* cof, int len)
       }
       if (c->have_best && (canon_seq_cmp(c->seq, c->best, len + N) > 0))
 	continue;
+      // |w|, |x_k| and the entries of b_k are at most CANON_MAX_VEC
+      for (k = 0; k < N; k++) {
+	c->basis[N-1][k] = w[k];
+	for (j = 0; j < N-1; j++)
+	  c->basis[N-1][k] += mins[l][j] * c->basis[j][k];
+	c->basis[N-1][k] *= sgn;
+      }
       canon_leaf(c);
     }
   }
@@ -583,6 +592,14 @@ static void canon_dfs(canon_t* c, int i, int len, const Z64 P[N][N], int start)
 
 bool square_matrix_canonical_form(square_matrix_t canon, slong* num_auts, const square_matrix_t q)
 {
+  square_matrix_t basis;
+
+  return square_matrix_canonical_form_basis(canon, basis, num_auts, q);
+}
+
+bool square_matrix_canonical_form_basis(square_matrix_t canon, square_matrix_t basis, slong* num_auts,
+					const square_matrix_t q)
+{
   canon_t c;
   Z64 d[N], t, P[N][N];
   int i, j, pos;
@@ -643,6 +660,10 @@ bool square_matrix_canonical_form(square_matrix_t canon, slong* num_auts, const 
       canon[i][j] = c.best[pos++];
     }
   }
+  // the vectors of the basis are its columns
+  for (i = 0; i < N; i++)
+    for (j = 0; j < N; j++)
+      basis[i][j] = c.best_basis[j][i];
   *num_auts = 2 * c.count;
 
   return true;
