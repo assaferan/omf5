@@ -244,7 +244,6 @@ static bool mass_is_reached(const fmpq_t acc_mass, const fmpq_t mass)
 /* compute the genus of a quadratic form */
 void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
 {
-  aut_grp_t aut_grp;
   square_matrix_t nbr, genus_rep;
   isometry_t s, isom;
   fmpq_t mass, acc_mass, mass_form;
@@ -252,6 +251,7 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
   int p, current, key_num;
   size_t genus_size;
   hash_table_t slow_genus;
+  hash_t nbr_hash;
   bool found, is_isom, genus_full;
   
 #ifndef NBR_DATA
@@ -262,11 +262,6 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
   fmpz_mat_t nbr_isom, nbr_fmpz;
 #endif // NBR_DATA
 
-#ifdef NBR_DATA
-  fmpz_mat_init(nbr_isom, QF_RANK, QF_RANK);
-  fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
-#endif // NBR_DATA
-  
 #ifdef NBR_DATA
   fmpz_mat_init(nbr_isom, QF_RANK, QF_RANK);
   fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
@@ -309,13 +304,10 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
   
   conductors_init(genus);
 
-  aut_grp_init_square_matrix(aut_grp, q);
-  
   fmpq_init(mass_form);
   fmpq_init(acc_mass);
-  fmpq_set_si(acc_mass, 1, aut_grp->order);
-
-  aut_grp_clear(aut_grp);
+  // 1 / #Aut(q), which the table keeps
+  fmpq_set(acc_mass, slow_genus->probs[0]);
 
 #ifdef DEBUG_LEVEL_FULL
   printf("acc_mass = ");
@@ -376,12 +368,13 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
 
 	  found = true;
 	  is_isom = false;
+	  nbr_hash = hash_form(nbr, slow_genus->theta_prec);
       
 	  while ((found) && (!is_isom)) {
 #ifdef DEBUG_LEVEL_FULL
 	    printf("checking if it is already in the genus...\n");
 #endif // DEBUG_LEVEL_FULL
-	    found = hash_table_get_key(genus_rep, slow_genus, nbr, &key_num);
+	    found = hash_table_get_key(genus_rep, slow_genus, nbr_hash, &key_num);
 	    if (found) {
 #ifdef DEBUG_LEVEL_FULL
 	      printf("Found candidate :\n");
@@ -412,7 +405,9 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
 	    if (slow_genus->num_stored == slow_genus->capacity)
 	      genus->isoms = (isometry_t*)realloc(genus->isoms, (slow_genus->capacity << 1) * sizeof(isometry_t));
 	    
-	    hash_table_add(slow_genus, nbr);
+	    // nbr is not isometric to any lattice of the table with its hash, which greedy_checked does not
+	    // change
+	    hash_table_add_new(slow_genus, nbr, nbr_hash);
 	    
 	    // The genus rep isometries were initialized only to contain the
 	    // isometry between the parent and its child, we now want to update
@@ -426,9 +421,8 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
 	    
 	    isometry_clear(s);
 	    
-	    aut_grp_init_square_matrix(aut_grp, nbr);
-	    fmpq_set_si(mass_form, 1, aut_grp->order);
-	    aut_grp_clear(aut_grp);
+	    // 1 / #Aut(nbr), which the table keeps
+	    fmpq_set(mass_form, slow_genus->probs[slow_genus->num_stored-1]);
 	    fmpq_add(acc_mass, acc_mass, mass_form);
 	    if (h == -1)
 	      genus_full = mass_is_reached(acc_mass, mass);

@@ -314,15 +314,26 @@ int hash_table_add(hash_table_t table, const square_matrix_t key)
   return _add(table, key, hash_form(key, table->theta_prec), 1);
 }
 
+/* Add a lattice with the hash val to the table, when it is known not to be isometric to any lattice of
+   the table with this hash. It takes the place hash_table_add would give it, without its isometry tests. */
+void hash_table_add_new(hash_table_t table, const square_matrix_t key, hash_t val)
+{
+  hash_t index;
+
+  index = val & table->mask;
+  while (table->key_ptr[index] != -1)
+    index = (index + 1) & table->mask;
+  hash_table_insert(table, key, val, index, 1);
+
+  return;
+}
+
 /* a modified version of exists to be able to run over all with the same
 hash value */
-bool hash_table_get_key(square_matrix_t new_key, const hash_table_t table, const square_matrix_t key, int* index)
+bool hash_table_get_key(square_matrix_t new_key, const hash_table_t table, hash_t value, int* index)
 {
   int offset;
-  hash_t value;
 
-  value = hash_form(key, table->theta_prec);
-  
   if (*index == -1) 
     *index = value & table->mask;
   else
@@ -332,7 +343,8 @@ bool hash_table_get_key(square_matrix_t new_key, const hash_table_t table, const
   if (offset == -1)
     return false;
 
-  while (hash_form(table->keys[offset], table->theta_prec) != value) {
+  // the hash of each key is kept in vals
+  while (table->vals[offset] != value) {
     *index = (*index + 1) & table->mask;
     offset = table->key_ptr[*index];
     if (offset == -1)
