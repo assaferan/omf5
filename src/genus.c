@@ -241,6 +241,92 @@ static bool mass_is_reached(const fmpq_t acc_mass, const fmpq_t mass)
   return (cmp == 0);
 }
 
+/* A set of the greedy reductions of the neighbors met by genus_search. A neighbor with the reduction of one
+   met before has the same gram matrix as it, so it is in the same class, and genus_search takes for it the
+   decision it took then, without its hash and its isometry tests. */
+#define RED_SET_MAX_BITS 18
+
+typedef struct {
+  square_matrix_t* keys;
+  int* slots;
+  int bits, num;
+} red_set_t;
+
+static void red_set_init(red_set_t* set)
+{
+  int i;
+
+  set->bits = 10;
+  set->num = 0;
+  set->keys = (square_matrix_t*)malloc(((size_t)1 << (set->bits - 1)) * sizeof(square_matrix_t));
+  set->slots = (int*)malloc(((size_t)1 << set->bits) * sizeof(int));
+  for (i = 0; i < (1 << set->bits); i++)
+    set->slots[i] = -1;
+
+  return;
+}
+
+static void red_set_clear(red_set_t* set)
+{
+  free(set->keys);
+  free(set->slots);
+
+  return;
+}
+
+static W64 red_set_hash(const square_matrix_t q)
+{
+  W64 h;
+  int i, j;
+
+  h = 1469598103934665603ULL;
+  for (i = 0; i < QF_RANK; i++)
+    for (j = i; j < QF_RANK; j++)
+      h = (h ^ (W64)q[i][j]) * 1099511628211ULL;
+
+  return h;
+}
+
+// the slot of q, or of the empty slot where it would go
+static int red_set_slot(const red_set_t* set, const square_matrix_t q, W64 h)
+{
+  int idx;
+
+  idx = (int)(h >> (64 - set->bits));
+  while ((set->slots[idx] != -1) && (!square_matrix_is_equal(set->keys[set->slots[idx]], q)))
+    idx = (idx + 1) & ((1 << set->bits) - 1);
+
+  return idx;
+}
+
+static bool red_set_contains(const red_set_t* set, const square_matrix_t q)
+{
+  return (set->slots[red_set_slot(set, q, red_set_hash(q))] != -1);
+}
+
+// adds q, which is not in the set, while the set has fewer than 2^(RED_SET_MAX_BITS - 1) elements
+static void red_set_add(red_set_t* set, const square_matrix_t q)
+{
+  int i;
+
+  if (2 * (set->num + 1) > (1 << set->bits)) {
+    if (set->bits == RED_SET_MAX_BITS)
+      return;
+    set->bits++;
+    set->keys = (square_matrix_t*)realloc(set->keys, ((size_t)1 << (set->bits - 1)) * sizeof(square_matrix_t));
+    set->slots = (int*)realloc(set->slots, ((size_t)1 << set->bits) * sizeof(int));
+    for (i = 0; i < (1 << set->bits); i++)
+      set->slots[i] = -1;
+    for (i = 0; i < set->num; i++)
+      set->slots[red_set_slot(set, set->keys[i], red_set_hash(set->keys[i]))] = i;
+  }
+  square_matrix_set(set->keys[set->num], q);
+  set->slots[red_set_slot(set, q, red_set_hash(q))] = set->num;
+  set->num++;
+
+  return;
+}
+
 /* The search for the classes of the genus of q by neighbors, into slow_genus (initialized here) and
    genus->isoms, until their mass is mass (h = -1) or there are h of them. With check_isom, a neighbor is in
    a class found already when it is isometric to it. Without, when it has the hash of one: this can only
@@ -252,13 +338,14 @@ static bool mass_is_reached(const fmpq_t acc_mass, const fmpq_t mass)
 static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_matrix_t q, int h,
 			 const fmpq_t mass, size_t genus_size, bool check_isom)
 {
-  square_matrix_t nbr, genus_rep;
+  square_matrix_t nbr, genus_rep, nbr_red;
   isometry_t s, isom;
   fmpq_t acc_mass, mass_form;
   fmpz_t prime;
   int p, current, key_num;
   hash_t nbr_hash;
   bool found, is_isom, genus_full;
+  red_set_t red_set;
   
 #ifndef NBR_DATA
   neighbor_manager_t nbr_man;
@@ -275,6 +362,7 @@ static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_ma
 
   hash_table_init(slow_genus, genus_size);
   hash_table_add(slow_genus, q);
+  red_set_init(&red_set);
 
   genus->isoms = (isometry_t*)malloc((slow_genus->capacity) * sizeof(isometry_t));
 
@@ -344,10 +432,18 @@ static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_ma
 #endif // DEBUG_LEVEL_FULL
 	  
 	  key_num = -1;
+	  nbr_hash = 0;
 
+	  // a neighbor with the reduction of one met before is in a class found already
+	  square_matrix_set(nbr_red, nbr);
+	  greedy_reduce_try(nbr_red);
 	  found = true;
-	  is_isom = false;
-	  nbr_hash = hash_form(nbr, slow_genus->theta_prec);
+	  is_isom = red_set_contains(&red_set, nbr_red);
+	  if (!is_isom) {
+	    red_set_add(&red_set, nbr_red);
+	    // the hash does not depend on the basis, and is cheaper to find in a reduced one
+	    nbr_hash = hash_form(nbr_red, slow_genus->theta_prec);
+	  }
       
 	  while ((found) && (!is_isom)) {
 #ifdef DEBUG_LEVEL_FULL
@@ -434,6 +530,7 @@ static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_ma
       
     }
 
+  red_set_clear(&red_set);
   fmpq_clear(acc_mass);
   fmpq_clear(mass_form);
   fmpz_clear(prime);
@@ -445,6 +542,13 @@ static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_ma
 
   return genus_full;
 }
+
+/* The mass of a genus from which its search runs with the isometry tests from the start. In -p=2 -hecke
+   below D = 1000, the search without the tests first costs about 0.67 of the old search when it reaches the
+   mass and 1.04 when it does not, and the search with the tests (and red_set) about 0.84, so the first is
+   better while it misses the mass less than 46% of the time. It missed it 6% of the time for masses 8 to 16,
+   16% for 32 to 48 and 24% from 48 (to 86), so the bound extrapolates this, to where the costs are close. */
+#define GENUS_UNTESTED_MAX_MASS 100.0
 
 /* compute the genus of a quadratic form */
 void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
@@ -483,8 +587,12 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
   // initializing the conductors
   conductors_init(genus);
 
-  // first with no isometry tests, which is exact when it reaches the mass, and otherwise with them
-  if (!genus_search(genus, slow_genus, q, h, mass, genus_size, false)) {
+  // first with no isometry tests, which is exact when it reaches the mass, and otherwise with them. Two
+  // classes of the same hash, with which it does not reach the mass, are more likely in a larger genus,
+  // and then the search with the tests runs from the start.
+  if (fmpq_get_d(mass) >= GENUS_UNTESTED_MAX_MASS)
+    genus_search(genus, slow_genus, q, h, mass, genus_size, true);
+  else if (!genus_search(genus, slow_genus, q, h, mass, genus_size, false)) {
     for (i = 0; i < slow_genus->num_stored; i++)
       isometry_clear(genus->isoms[i]);
     free(genus->isoms);
