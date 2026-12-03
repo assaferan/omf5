@@ -241,16 +241,22 @@ static bool mass_is_reached(const fmpq_t acc_mass, const fmpq_t mass)
   return (cmp == 0);
 }
 
-/* compute the genus of a quadratic form */
-void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
+/* The search for the classes of the genus of q by neighbors, into slow_genus (initialized here) and
+   genus->isoms, until their mass is mass (h = -1) or there are h of them. With check_isom, a neighbor is in
+   a class found already when it is isometric to it. Without, when it has the hash of one: this can only
+   miss a class, one with the hash of a class found before it (all its lattices have that hash), and then
+   the mass, or h, is never reached. So when it is reached, each neighbor was found in a class exactly when
+   it is isometric to one, and the classes, their order and their isometries are those found with
+   check_isom. Without check_isom, the search stops after the neighbors at the first good prime. Returns
+   whether the mass, or h, was reached. */
+static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_matrix_t q, int h,
+			 const fmpq_t mass, size_t genus_size, bool check_isom)
 {
   square_matrix_t nbr, genus_rep;
   isometry_t s, isom;
-  fmpq_t mass, acc_mass, mass_form;
+  fmpq_t acc_mass, mass_form;
   fmpz_t prime;
   int p, current, key_num;
-  size_t genus_size;
-  hash_table_t slow_genus;
   hash_t nbr_hash;
   bool found, is_isom, genus_full;
   
@@ -267,32 +273,6 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
   fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
 #endif // NBR_DATA
 
-  // the neighbors of a lattice and its isometries are computed only for a positive definite one
-  if (!square_matrix_is_positive_definite(q)) {
-    fprintf(stderr, "Error: the lattice is not positive definite\n");
-    exit(EXIT_FAILURE);
-  }
-  // and its discriminant is half of the determinant of its Gram matrix
-  if (!square_matrix_is_even(q)) {
-    fprintf(stderr, "Error: the lattice is not even, the diagonal of its Gram matrix has an odd entry\n");
-    exit(EXIT_FAILURE);
-  }
-
-  disc_init_set(genus->disc, q);
-
-  fmpq_init(mass);
-  get_mass(mass, q);
-  
-#ifdef DEBUG_LEVEL_FULL
-  printf("mass = ");
-  fmpq_print(mass);
-  printf("\n");
-#endif // DEBUG_LEVEL_FULL
-
-  spinor_init_square_matrix(genus->spinor, q);
-
-  genus_size = genus_size_estimate(mass);
-  
   hash_table_init(slow_genus, genus_size);
   hash_table_add(slow_genus, q);
 
@@ -300,10 +280,6 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
 
   isometry_init(genus->isoms[0]);
   
-  // initializing the conductors
-  
-  conductors_init(genus);
-
   fmpq_init(mass_form);
   fmpq_init(acc_mass);
   // 1 / #Aut(q), which the table keeps
@@ -324,6 +300,9 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
     genus_full = (h == slow_genus->num_stored);
   
   while (!genus_full) {
+    // without check_isom, only the first good prime
+    if ((!check_isom) && (!fmpz_is_one(prime)))
+      break;
     current = 0;
 #ifdef DEBUG
     if (h == -1)
@@ -381,7 +360,7 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
 	      square_matrix_print(genus_rep);
 	      printf("Checking for isometry...\n");
 #endif // DEBUG_LEVEL_FULL
-	      is_isom = is_isometric(isom, genus_rep, nbr);
+	      is_isom = (!check_isom) || is_isometric(isom, genus_rep, nbr);
 	    }
 	  }
 	  
@@ -455,25 +434,75 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
       
     }
 
-    hash_table_recalibrate(genus->genus_reps, slow_genus);
-    
-    hash_table_clear(slow_genus);
-    
-    assert(genus->genus_reps->num_stored > 0);
-    
-    dimensions_init(genus);
-    
-    fmpq_clear(mass);
-    fmpq_clear(acc_mass);
-    fmpq_clear(mass_form);
-    fmpz_clear(prime);
+  fmpq_clear(acc_mass);
+  fmpq_clear(mass_form);
+  fmpz_clear(prime);
     
 #ifdef NBR_DATA
-    fmpz_mat_clear(nbr_fmpz);
-    fmpz_mat_clear(nbr_isom);
+  fmpz_mat_clear(nbr_fmpz);
+  fmpz_mat_clear(nbr_isom);
 #endif // NBR_DATA
+
+  return genus_full;
+}
+
+/* compute the genus of a quadratic form */
+void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
+{
+  fmpq_t mass;
+  size_t genus_size;
+  hash_table_t slow_genus;
+  int i;
+
+  // the neighbors of a lattice and its isometries are computed only for a positive definite one
+  if (!square_matrix_is_positive_definite(q)) {
+    fprintf(stderr, "Error: the lattice is not positive definite\n");
+    exit(EXIT_FAILURE);
+  }
+  // and its discriminant is half of the determinant of its Gram matrix
+  if (!square_matrix_is_even(q)) {
+    fprintf(stderr, "Error: the lattice is not even, the diagonal of its Gram matrix has an odd entry\n");
+    exit(EXIT_FAILURE);
+  }
+
+  disc_init_set(genus->disc, q);
+
+  fmpq_init(mass);
+  get_mass(mass, q);
   
-    return;
+#ifdef DEBUG_LEVEL_FULL
+  printf("mass = ");
+  fmpq_print(mass);
+  printf("\n");
+#endif // DEBUG_LEVEL_FULL
+
+  spinor_init_square_matrix(genus->spinor, q);
+
+  genus_size = genus_size_estimate(mass);
+
+  // initializing the conductors
+  conductors_init(genus);
+
+  // first with no isometry tests, which is exact when it reaches the mass, and otherwise with them
+  if (!genus_search(genus, slow_genus, q, h, mass, genus_size, false)) {
+    for (i = 0; i < slow_genus->num_stored; i++)
+      isometry_clear(genus->isoms[i]);
+    free(genus->isoms);
+    hash_table_clear(slow_genus);
+    genus_search(genus, slow_genus, q, h, mass, genus_size, true);
+  }
+
+  hash_table_recalibrate(genus->genus_reps, slow_genus);
+    
+  hash_table_clear(slow_genus);
+    
+  assert(genus->genus_reps->num_stored > 0);
+    
+  dimensions_init(genus);
+    
+  fmpq_clear(mass);
+  
+  return;
 }
 
 /* clear the memory allocated for the genus */
