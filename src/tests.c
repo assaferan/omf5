@@ -7,6 +7,7 @@
 
 #include "arith.h"
 #include "aut_grp.h"
+#include "canonical.h"
 #include "eigenvalues.h"
 #include "embeddings.h"
 #include "genus.h"
@@ -1179,6 +1180,78 @@ static STATUS test_greedy_large_diag()
       is_ok = is_ok && (Q[i][j] == ((i == j) ? 2 : 0));
 
   return is_ok ? SUCCESS : FAIL;
+}
+
+// Tests square_matrix_canonical_form on the lattices with the coefficients Q_coeffs and other_coeffs,
+// which are isometric: in their reductions they have to have the same canonical gram matrix, which is a
+// gram matrix of the lattice, and as many bases giving it as automorphisms.
+static STATUS test_canonical_of(const Z64* Q_coeffs, const Z64* other_coeffs, slong num_auts)
+{
+  square_matrix_t Q, other, canon, other_canon;
+  isometry_t s;
+  aut_grp_t grp;
+  slong n, other_n;
+  STATUS ret;
+
+  square_matrix_init_set_symm(Q, Q_coeffs, "GG");
+  square_matrix_init_set_symm(other, other_coeffs, "GG");
+  isometry_init(s);
+  greedy_checked(Q, s);
+  isometry_clear(s);
+  isometry_init(s);
+  greedy_checked(other, s);
+  isometry_clear(s);
+
+  if (!square_matrix_canonical_form(canon, &n, Q) || !square_matrix_canonical_form(other_canon, &other_n, other))
+    return FAIL;
+
+  ret = (square_matrix_is_equal(canon, other_canon) && (n == other_n) && (n == num_auts)) ? SUCCESS : FAIL;
+  if (!is_isometric(s, Q, canon) || !isometry_is_isom(s, Q, canon))
+    ret = FAIL;
+  aut_grp_init_square_matrix(grp, Q);
+  if (grp->order != n)
+    ret = FAIL;
+  aut_grp_clear(grp);
+
+  square_matrix_clear(Q);
+  square_matrix_clear(other);
+
+  return ret;
+}
+
+STATUS test_canonical()
+{
+  STATUS ret;
+
+  // the lattice of discriminant 228 of test_reduce, in two bases
+  Z64 Q[15] = {1,0,1,0,0,1,0,0,-1,2,1,-1,2,1,5};
+  Z64 Q_long[15] = {384,-1109,-174,-13,-770,801,251,19,1111,20,3,175,2,13,387};
+  // the lattice of discriminant 61 of test_reduce, in two bases, the second one with entries of 19 bits
+  Z64 Q2[15] = {1,0,0,1,1,1,0,1,0,1,0,0,1,0,8};
+  Z64 Q2_19[15] = {20377,1420,-16612,-1533,-24912,44321,91318,74458,8371,184784,281907,104230,130407,74970,
+    21480};
+  square_matrix_t Q2_19_mat, Q2_canon, canon;
+  slong n, n2;
+  // A_5, whose automorphism group of order 1440 is the largest of the discriminants up to 1000, and the
+  // same lattice in a basis of the vectors e0, e0 + e1, e0 + e1 + e2, ...
+  Z64 A5[15] = {1,-1,0,0,0,1,-1,0,0,1,-1,0,1,-1,1};
+  Z64 A5_sums[15] = {1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
+
+  ret = test_canonical_of(Q, Q_long, 8);
+  ret |= test_canonical_of(Q2, Q2_19, 96);
+  ret |= test_canonical_of(A5, A5_sums, 1440);
+
+  // without the reduction, the vectors of the search in the basis of 19 bits do not fit the bounds of the
+  // arithmetic, and the canonical gram matrix is not found; if it were, it would have to be the same
+  square_matrix_init_set_symm(Q2_19_mat, Q2_19, "GG");
+  square_matrix_init_set_symm(Q2_canon, Q2, "GG");
+  greedy_reduce_try(Q2_canon);
+  if (square_matrix_canonical_form(canon, &n, Q2_19_mat)) {
+    if (!square_matrix_canonical_form(Q2_canon, &n2, Q2_canon) || !square_matrix_is_equal(canon, Q2_canon) || (n != n2))
+      ret = FAIL;
+  }
+
+  return ret;
 }
 
 STATUS test_reduce()
