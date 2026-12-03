@@ -87,6 +87,8 @@ typedef struct {
   void* isom_cache;
   // the same for the forms of pair_reduce, used by hash_table_index_and_isom_pair (hash.c)
   void* pair_cache;
+  // the canonical gram matrices of the keys, by which the keys are looked up (hash.c)
+  void* canon_index;
 } hash_table;
 
 typedef hash_table hash_table_t[1];
@@ -243,8 +245,10 @@ int hash_table_exists(const hash_table_t table, const square_matrix_t key, int c
  *
  * Description: Given a gram matrix of a lattice, find the index of
  *              a lattice stored in the table with the same
- *              hash value. If check_isom is set, find the index of
- *              an isometric lattice stored in the table.
+ *              hash value. If check_isom is set, or several lattices
+ *              have its hash, find the index of an isometric lattice
+ *              stored in the table, by their canonical gram matrices
+ *              when they can be used, and otherwise by isometry tests.
  *
  * Arguments:
  *     + table (const hash_table_t) - the hash table
@@ -271,16 +275,15 @@ int hash_table_indexof(const hash_table_t table, const square_matrix_t key, int 
  * Function: hash_table_index_and_isom
  *
  * Description: Given a gram matrix of a lattice, find the index of
- *              a lattice stored in the table with the same
- *              hash value. If check_isom is set, find the index of
- *              an isometric lattice stored in the table.
- *              In addition, returns an isometry between the
- *              input lattice and the stored lattice.
+ *              an isometric lattice stored in the table, and an
+ *              isometry between the input lattice and the stored
+ *              lattice. They are found by the canonical gram matrices
+ *              of the lattices when these can be used, and otherwise
+ *              by the hash and isometry tests.
  *
  * Arguments:
  *     + table (const hash_table_t) - the hash table
  *     + key (const square_matrix_t) - the gram matrix of the lattice
- *     + check_isom (int) - 1 for checking an isometry as well
  *
  * Returns:
  *     + (int) - the index in the table in which such a lattice occurs.

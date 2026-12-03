@@ -25,6 +25,7 @@
 #include <time.h>
 
 #include "aut_grp.h"
+#include "canonical.h"
 #include "hash.h"
 #include "isometry.h"
 #include "matrix_tools.h"
@@ -43,6 +44,9 @@ hash_t hash_vec(const int* vec, unsigned int n);
 
 /* a helper function to add an entry to the table */
 int _add(hash_table_t table, const square_matrix_t key, hash_t val, int do_push_back);
+
+/* the lookup by canonical gram matrices, below */
+static int canon_index_find(isometry_t isom, const hash_table_t table, const square_matrix_t key);
 
 /* hash a form using its theta series */
 // This should be the declaration, but for some reason short_vectors doesn't restrict the pointer to be constant
@@ -102,6 +106,7 @@ void hash_table_init(hash_table_t table, hash_t hash_size)
   table->red_on_isom = TRUE;
   table->isom_cache = NULL;
   table->pair_cache = NULL;
+  table->canon_index = NULL;
 
   for (i = 0; i < 2*table->capacity; i++) {
     table->key_ptr[i] = -1;
@@ -413,6 +418,15 @@ int hash_table_indexof(const hash_table_t table, const square_matrix_t key, int 
   }
   value = hash_form(key_copy, table->theta_prec);
   (*theta_time) += clock() - cputime;
+  // when the hash does not determine the class, it is found by the canonical gram matrices if they can
+  // be used, and otherwise by the isometry tests
+  if (check_isom || (table->counts[value & table->mask] > 1)) {
+    cputime = clock();
+    offset = canon_index_find(NULL, table, key_copy);
+    (*isom_time) += clock() - cputime;
+    if (offset >= 0)
+      return offset;
+  }
   index = value & table->mask;
   i = 0;
   while (i < table->counts[value & table->mask]) {
@@ -451,9 +465,9 @@ int hash_table_indexof(const hash_table_t table, const square_matrix_t key, int 
 //
 // The neighbors of the lattices of a genus reduce to few forms: at D = 148 and the weight (2, 1), 4.4
 // million neighbors with -prec=100 reduce to 397 forms. The class of a form is unique, and the isometry
-// which is_isometric finds from it to a key of the table depends only on the two forms, so the cache
-// keeps, for each reduced form found, the offset of its class and that isometry: the lookup then gives
-// what the search gives. It holds at most ISOM_CACHE_MAX forms (about 35 MB), and is cleared with the table.
+// found from it to a key of the table (by the canonical gram matrices, or by is_isometric) depends only
+// on the two forms, so the cache keeps, for each reduced form found, the offset of its class and that
+// isometry: the lookup then gives what the search gives. It holds at most ISOM_CACHE_MAX forms (about 35 MB), and is cleared with the table.
 // is_isometric gives CARAT no automorphisms, so its search does not use rand() and depends on nothing but
 // the two forms; if it is ever given generators of a group, the cache has to be checked again.
 
@@ -580,6 +594,133 @@ static void isom_cache_add(void* const* cache, slong max, const square_matrix_t 
   C->n++;
 }
 
+// ---- The lookup by canonical gram matrices ----
+//
+// Two lattices are isometric exactly when they have the same canonical gram matrix (canonical.c), and the
+// bases giving it give an isometry between them, so a key is looked up without its theta series and the
+// isometry tests. The isometry differs from the one is_isometric finds by an automorphism of the key of
+// the table, which does not change the Hecke matrices (their spaces are invariant under the
+// automorphisms). The index keeps, for each key of the table, its canonical gram matrix and the inverse
+// of the isometry from the key to it. It is built at the first lookup, again when keys were added since,
+// and is not used when the canonical gram matrix of a key cannot be found.
+
+typedef struct {
+  hash_t num;              // the number of keys it was built from
+  bool usable;
+  slong cap;
+  Z64* forms;              // ISOM_CACHE_LEN entries for each key
+  int* slots;              // the offset of a key, or -1 for an empty slot
+  isometry_struct* isoms;  // the isometry from the canonical gram matrix to the key
+} canon_index_struct;
+
+static void canon_index_free(canon_index_struct* C)
+{
+  free(C->forms);
+  free(C->slots);
+  free(C->isoms);
+}
+
+static void canon_index_clear(void** index)
+{
+  if (*index != NULL) {
+    canon_index_free((canon_index_struct*)(*index));
+    free(*index);
+    *index = NULL;
+  }
+}
+
+// the slot of the canonical gram matrix v, or of the empty slot where it would go
+static slong canon_index_slot(const canon_index_struct* C, const Z64* v)
+{
+  ulong h = UWORD(1469598103934665603);
+  slong slot;
+  int k;
+  for (k = 0; k < ISOM_CACHE_LEN; k++)
+    h = (h ^ (ulong)v[k]) * UWORD(1099511628211);
+  for (slot = (slong)(h & (ulong)(C->cap - 1)); C->slots[slot] >= 0; slot = (slot + 1) & (C->cap - 1)) {
+    for (k = 0; (k < ISOM_CACHE_LEN) && (C->forms[ISOM_CACHE_LEN * C->slots[slot] + k] == v[k]); k++);
+    if (k == ISOM_CACHE_LEN)
+      break;
+  }
+  return slot;
+}
+
+// the index of the keys of table, which is const for its keys; the index it points to is not
+static const canon_index_struct* canon_index_get(const hash_table_t table)
+{
+  canon_index_struct* C = (canon_index_struct*)(table->canon_index);
+  square_matrix_t canon, basis, red;
+  isometry_t isom, t;
+  slong num_auts, slot;
+  hash_t offset;
+
+  if ((C != NULL) && (C->num == table->num_stored))
+    return C;
+  canon_index_clear((void**)&(table->canon_index));
+  C = (canon_index_struct*)malloc(sizeof(canon_index_struct));
+  C->num = table->num_stored;
+  C->usable = true;
+  for (C->cap = 16; C->cap < 2 * (slong)(C->num); C->cap <<= 1);
+  C->forms = (Z64*)malloc((C->num + 1) * ISOM_CACHE_LEN * sizeof(Z64));
+  C->slots = (int*)malloc(C->cap * sizeof(int));
+  C->isoms = (isometry_struct*)malloc((C->num + 1) * sizeof(isometry_struct));
+  for (slot = 0; slot < C->cap; slot++)
+    C->slots[slot] = -1;
+  for (offset = 0; (offset < C->num) && C->usable; offset++) {
+    // t takes the key to its reduction red, and the basis red to canon
+    square_matrix_set(red, table->keys[offset]);
+    isometry_init(t);
+    greedy_checked(red, t);
+    C->usable = square_matrix_canonical_form_basis(canon, basis, &num_auts, red);
+    if (!C->usable)
+      break;
+    isom_cache_form(C->forms + ISOM_CACHE_LEN * offset, canon);
+    slot = canon_index_slot(C, C->forms + ISOM_CACHE_LEN * offset);
+    // two keys of the same class
+    if (C->slots[slot] >= 0) {
+      C->usable = false;
+      break;
+    }
+    C->slots[slot] = offset;
+    isometry_init_set_square_matrix(isom, basis, 1);
+    isometry_muleq_left(isom, t);
+    isometry_inv(&(C->isoms[offset]), isom);
+    isometry_clear(isom);
+    isometry_clear(t);
+  }
+  *(void**)&(table->canon_index) = C;
+
+  return C;
+}
+
+/* The offset of the class of key in the table and an isometry from key to its key, or -1 when it is not
+   in the table, by the canonical gram matrices; -2 when they cannot be used. key is reduced. */
+static int canon_index_find(isometry_t isom, const hash_table_t table, const square_matrix_t key)
+{
+  const canon_index_struct* C;
+  square_matrix_t canon, basis;
+  Z64 v[ISOM_CACHE_LEN];
+  isometry_t s;
+  slong num_auts, slot;
+
+  C = canon_index_get(table);
+  if (!C->usable)
+    return -2;
+  if (!square_matrix_canonical_form_basis(canon, basis, &num_auts, key))
+    return -2;
+  isom_cache_form(v, canon);
+  slot = canon_index_slot(C, v);
+  if (C->slots[slot] < 0)
+    return -1;
+  if (isom != NULL) {
+    // key -> canon -> the key of the table
+    isometry_init_set_square_matrix(s, basis, 1);
+    isometry_mul(isom, s, &(C->isoms[C->slots[slot]]));
+  }
+
+  return C->slots[slot];
+}
+
 /* Returns also an isometry between the lattices */
 
 int hash_table_index_and_isom(const hash_table_t table, const square_matrix_t key, isometry_t isom,
@@ -610,6 +751,22 @@ int hash_table_index_and_isom(const hash_table_t table, const square_matrix_t ke
       isometry_clear(s);
     }
     (*theta_time) += clock() - cputime;
+    return offset;
+  }
+  // by the canonical gram matrices when they can be used; when they do not find the key, the search
+  // below decides
+  offset = canon_index_find(isom, table, key_copy);
+  if (offset >= 0) {
+    (*isom_time) += clock() - cputime;
+    (*num_isom)++;
+    isom_cache_add(&(table->isom_cache), ISOM_CACHE_MAX, key_copy, offset, isom);
+    if (table->red_on_isom) {
+      isometry_muleq_left(isom, s);
+      isometry_clear(s);
+    }
+#ifdef DEBUG_LEVEL_FULL
+    assert(isometry_is_isom(isom, key, table->keys[offset]));
+#endif // DEBUG_LEVEL_FULL
     return offset;
   }
   value = hash_form(key_copy, table->theta_prec);
@@ -739,6 +896,7 @@ void hash_table_clear(hash_table_t table)
   free(table->counts);
   isom_cache_clear(&(table->isom_cache));
   isom_cache_clear(&(table->pair_cache));
+  canon_index_clear(&(table->canon_index));
 
   return;
 }
