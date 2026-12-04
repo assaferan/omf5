@@ -256,7 +256,6 @@ int hash_table_insert(hash_table_t table, const square_matrix_t key, hash_t val,
 		      int index, int do_push_back)
 {
   int offset;
-  aut_grp_t aut_grp;
   
   if (table->num_stored == table->capacity) {
     hash_table_expand(table);
@@ -269,9 +268,7 @@ int hash_table_insert(hash_table_t table, const square_matrix_t key, hash_t val,
   if (do_push_back) {
     square_matrix_set(table->keys[offset],key);
     table->vals[offset] = val;
-    aut_grp_init_square_matrix(aut_grp, key);
-    fmpq_set_si(table->probs[offset], 1, aut_grp->order);
-    aut_grp_clear(aut_grp);
+    fmpq_set_si(table->probs[offset], 1, aut_grp_order(key));
   }
 
   table->key_ptr[index] = offset;

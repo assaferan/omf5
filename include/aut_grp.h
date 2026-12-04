@@ -77,6 +77,24 @@ void aut_grp_init_set_bravais_TYP(aut_grp_t grp, const bravais_TYP* brav);
 
 void aut_grp_init_square_matrix(aut_grp_t grp, const square_matrix_t gram);
 
+/**********************************************************************
+ *
+ * Function: aut_grp_order
+ *
+ * Description: The order of the automorphism group of a lattice,
+ *              without its generators.
+ *
+ * Arguments:
+ *     + gram (const square_matrix_t) - the gram matrix of the lattice
+ *
+ * Returns:
+ *     + (slong) - the order of its automorphism group (with -1)
+ *
+ **********************************************************************
+ */
+
+slong aut_grp_order(const square_matrix_t gram);
+
 /********************************************************************
  *
  * Function: aut_grp_get_elements

@@ -16,6 +16,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Required packages dependencies
+
+#include <flint/fmpz.h>
+#include <flint/fmpz_mat.h>
+
 // Self dependencies
 
 #include "canonical.h"
@@ -39,7 +44,10 @@
    from reduced may otherwise take very long.
 
    Changing the sign of every vector of a basis does not change its gram matrix, so b_0 is only taken with
-   one sign, and the bases found are counted twice. */
+   one sign, and the bases found are counted twice.
+
+   The bases giving the least gram matrix are B g for the automorphisms g, so when they are kept the
+   automorphisms are found from them: g = B_0^-1 B_k, for the first of them B_0. */
 
 #define N QF_RANK
 #define SEQ_LEN (N * (N + 1) / 2)
@@ -51,6 +59,10 @@
 #define CANON_MAX_NODES (1 << 22)
 #define CANON_MAX_MINS 256
 #define CANON_MAX_RECENTER 8
+// the bases kept for the automorphisms: an automorphism group of rank 5 has order at most 3840
+#define CANON_MAX_TIES 2048
+// the largest entry of an automorphism, or of the inverse of a basis giving the least gram matrix
+#define CANON_MAX_AUT_ENTRY (((Z64)1) << 20)
 
 typedef struct {
   Z64 v[N];
@@ -71,6 +83,9 @@ typedef struct {
   Z64 best_basis[N][N];
   bool have_best;
   slong count;
+  // when not NULL, the bases giving the least gram matrix found so far, num_ties of them
+  Z64 (*ties)[N][N];
+  slong num_ties, cap_ties;
   bool incomplete;
   bool overflow;
 } canon_t;
@@ -297,6 +312,7 @@ static inline int canon_seq_cmp(const Z64* seq, const Z64* best, int len)
 
 static void canon_leaf(canon_t* c)
 {
+  Z64 (*t)[N][N];
   int cmp;
 
   cmp = c->have_best ? canon_seq_cmp(c->seq, c->best, SEQ_LEN) : -1;
@@ -305,9 +321,30 @@ static void canon_leaf(canon_t* c)
     memcpy(c->best_basis, c->basis, sizeof(c->best_basis));
     c->have_best = true;
     c->count = 1;
+    c->num_ties = 0;
   }
   else if (cmp == 0)
     c->count++;
+  else
+    return;
+
+  if (c->ties == NULL)
+    return;
+  if (c->num_ties == c->cap_ties) {
+    if (c->cap_ties >= CANON_MAX_TIES) {
+      c->overflow = true;
+      return;
+    }
+    t = (Z64 (*)[N][N])realloc(c->ties, 2 * c->cap_ties * sizeof(c->ties[0]));
+    if (t == NULL) {
+      c->overflow = true;
+      return;
+    }
+    c->ties = t;
+    c->cap_ties *= 2;
+  }
+  memcpy(c->ties[c->num_ties], c->basis, sizeof(c->ties[0]));
+  c->num_ties++;
 
   return;
 }
@@ -590,6 +627,62 @@ static void canon_dfs(canon_t* c, int i, int len, const Z64 P[N][N], int start)
   return;
 }
 
+/* The search, keeping the bases which give the least gram matrix when c->ties is not NULL. Returns false
+   when it fails. */
+static bool canon_run(canon_t* c, const square_matrix_t q)
+{
+  Z64 d[N], t, P[N][N];
+  int i, j;
+
+  for (i = 0; i < N; i++)
+    for (j = 0; j < N; j++)
+      if ((q[i][j] > CANON_MAX_GRAM) || (q[i][j] < -CANON_MAX_GRAM))
+	return false;
+
+  c->q = (const Z64 (*)[N])q;
+  // the 4th least diagonal entry: the first 4 levels have a vector of norm at most it in the greedy branch
+  for (i = 0; i < N; i++)
+    d[i] = q[i][i];
+  for (i = 0; i < N; i++)
+    for (j = i+1; j < N; j++)
+      if (d[j] < d[i]) {
+	t = d[i];
+	d[i] = d[j];
+	d[j] = t;
+      }
+  c->bound = d[N-2];
+  c->cap_vecs = 64;
+  c->vecs = (canon_vec_t*)malloc(c->cap_vecs * sizeof(canon_vec_t));
+  if (c->vecs == NULL)
+    return false;
+  c->overflow = false;
+  for (i = 0; i < N; i++)
+    for (j = 0; j < N; j++)
+      P[i][j] = (i == j);
+
+  for (;;) {
+    canon_vecs(c);
+    c->have_best = false;
+    c->count = 0;
+    c->num_ties = 0;
+    c->incomplete = false;
+    if (!c->overflow)
+      canon_dfs(c, 0, 0, P, 0);
+    if (c->overflow)
+      break;
+    if ((!c->incomplete) && c->have_best)
+      break;
+    if (2 * c->bound > CANON_MAX_BOUND) {
+      c->overflow = true;
+      break;
+    }
+    c->bound *= 2;
+  }
+  free(c->vecs);
+
+  return !c->overflow;
+}
+
 bool square_matrix_canonical_form(square_matrix_t canon, slong* num_auts, const square_matrix_t q)
 {
   square_matrix_t basis;
@@ -601,54 +694,10 @@ bool square_matrix_canonical_form_basis(square_matrix_t canon, square_matrix_t b
 					const square_matrix_t q)
 {
   canon_t c;
-  Z64 d[N], t, P[N][N];
   int i, j, pos;
 
-  for (i = 0; i < N; i++)
-    for (j = 0; j < N; j++)
-      if ((q[i][j] > CANON_MAX_GRAM) || (q[i][j] < -CANON_MAX_GRAM))
-	return false;
-
-  c.q = (const Z64 (*)[N])q;
-  // the 4th least diagonal entry: the first 4 levels have a vector of norm at most it in the greedy branch
-  for (i = 0; i < N; i++)
-    d[i] = q[i][i];
-  for (i = 0; i < N; i++)
-    for (j = i+1; j < N; j++)
-      if (d[j] < d[i]) {
-	t = d[i];
-	d[i] = d[j];
-	d[j] = t;
-      }
-  c.bound = d[N-2];
-  c.cap_vecs = 64;
-  c.vecs = (canon_vec_t*)malloc(c.cap_vecs * sizeof(canon_vec_t));
-  if (c.vecs == NULL)
-    return false;
-  c.overflow = false;
-  for (i = 0; i < N; i++)
-    for (j = 0; j < N; j++)
-      P[i][j] = (i == j);
-
-  for (;;) {
-    canon_vecs(&c);
-    c.have_best = false;
-    c.count = 0;
-    c.incomplete = false;
-    if (!c.overflow)
-      canon_dfs(&c, 0, 0, P, 0);
-    if (c.overflow)
-      break;
-    if ((!c.incomplete) && c.have_best)
-      break;
-    if (2 * c.bound > CANON_MAX_BOUND) {
-      c.overflow = true;
-      break;
-    }
-    c.bound *= 2;
-  }
-  free(c.vecs);
-  if (c.overflow)
+  c.ties = NULL;
+  if (!canon_run(&c, q))
     return false;
 
   // the gram matrix from the sequence q11; q22, q12; q33, q13, q23; ...
@@ -665,6 +714,76 @@ bool square_matrix_canonical_form_basis(square_matrix_t canon, square_matrix_t b
     for (j = 0; j < N; j++)
       basis[i][j] = c.best_basis[j][i];
   *num_auts = 2 * c.count;
+
+  return true;
+}
+
+bool square_matrix_automorphisms(square_matrix_t** auts, slong* num_auts, const square_matrix_t q)
+{
+  canon_t c;
+  fmpz_mat_t B, B_inv;
+  fmpz_t den;
+  Z64 inv[N][N];
+  __int128 t;
+  square_matrix_t* g;
+  slong k;
+  int i, j, l;
+  bool ok;
+
+  c.cap_ties = 16;
+  c.ties = (Z64 (*)[N][N])malloc(c.cap_ties * sizeof(c.ties[0]));
+  if (c.ties == NULL)
+    return false;
+  if (!canon_run(&c, q)) {
+    free(c.ties);
+    return false;
+  }
+
+  // the inverse of B_0, whose columns are the vectors of the first basis
+  fmpz_mat_init(B, N, N);
+  fmpz_mat_init(B_inv, N, N);
+  fmpz_init(den);
+  for (i = 0; i < N; i++)
+    for (j = 0; j < N; j++)
+      fmpz_set_si(fmpz_mat_entry(B, i, j), c.ties[0][j][i]);
+  ok = fmpz_mat_inv(B_inv, den, B) && fmpz_is_pm1(den);
+  for (i = 0; ok && (i < N); i++)
+    for (j = 0; ok && (j < N); j++) {
+      // B^-1 = B_inv / den
+      if (!fmpz_is_one(den))
+	fmpz_neg(fmpz_mat_entry(B_inv, i, j), fmpz_mat_entry(B_inv, i, j));
+      ok = fmpz_fits_si(fmpz_mat_entry(B_inv, i, j));
+      if (ok) {
+	inv[i][j] = fmpz_get_si(fmpz_mat_entry(B_inv, i, j));
+	ok = (canon_abs(inv[i][j]) <= CANON_MAX_AUT_ENTRY);
+      }
+    }
+  fmpz_clear(den);
+  fmpz_mat_clear(B_inv);
+  fmpz_mat_clear(B);
+
+  // g = B_k B_0^-1 has g^t q g = q, and so does -g
+  g = NULL;
+  if (ok)
+    g = (square_matrix_t*)malloc(2 * c.num_ties * sizeof(square_matrix_t));
+  ok = ok && (g != NULL);
+  for (k = 0; ok && (k < c.num_ties); k++)
+    for (i = 0; ok && (i < N); i++)
+      for (j = 0; ok && (j < N); j++) {
+	t = 0;
+	for (l = 0; l < N; l++)
+	  t += (__int128)c.ties[k][l][i] * inv[l][j];
+	ok = (t <= CANON_MAX_AUT_ENTRY) && (t >= -CANON_MAX_AUT_ENTRY);
+	g[k][i][j] = (Z64)t;
+	g[c.num_ties + k][i][j] = -(Z64)t;
+      }
+  free(c.ties);
+  if (!ok) {
+    free(g);
+    return false;
+  }
+  *auts = g;
+  *num_auts = 2 * c.num_ties;
 
   return true;
 }

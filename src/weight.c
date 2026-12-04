@@ -3679,10 +3679,7 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
   len = W->nx * W->ny;
   aut_order = (slong*)malloc(h * sizeof(slong));
   for (jj = 0; jj < h; jj++) {
-    aut_grp_t grp;
-    aut_grp_init_square_matrix(grp, genus->genus_reps->keys[jj]);
-    aut_order[jj] = grp->order;
-    aut_grp_clear(grp);
+    aut_order[jj] = aut_grp_order(genus->genus_reps->keys[jj]);
   }
   ev_data = (weight_eval_struct**)malloc(genus->num_conductors * sizeof(weight_eval_struct*));
   bpoly = (weight_bpoly_struct**)malloc(genus->num_conductors * sizeof(weight_bpoly_struct*));
