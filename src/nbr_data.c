@@ -1155,7 +1155,7 @@ void nbr_data_update_skew_space(nbr_data_t nbr_man)
 	nmod_mat_entry(nbr_man->X_skew,i,l) += p * val * nmod_mat_entry(nbr_man->Z,j,l);
     }
     for (l = 0; l < n; l++)
-      nmod_mat_entry(nbr_man->X_skew, i, j) %= (p*p);
+      nmod_mat_entry(nbr_man->X_skew, i, l) %= (p*p);
   }
 
 #ifdef DEBUG_LEVEL_FULL
