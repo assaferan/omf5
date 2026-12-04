@@ -429,7 +429,7 @@ bool get_next_isotropic_vector(neighbor_manager_t nbr_man)
 
 // The automorphisms of the last lattice given to nbr_process_init, and their conjugates by its isometry.
 // T_p calls nbr_process_init p times for each class, for the p batches of the isotropic lines: the
-// automorphism group is found by CARAT once for them, and not p times.
+// automorphism group is found once for them, and not p times.
 
 static struct {
   bool valid;

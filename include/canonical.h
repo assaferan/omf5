@@ -80,4 +80,30 @@ bool square_matrix_canonical_form(square_matrix_t canon, slong* num_auts, const 
 bool square_matrix_canonical_form_basis(square_matrix_t canon, square_matrix_t basis, slong* num_auts,
 					const square_matrix_t q);
 
+/**********************************************************************
+ *
+ * Function: square_matrix_automorphisms
+ *
+ * Description: The automorphisms of the lattice of q, from the bases
+ *              giving its canonical gram matrix.
+ *
+ * Arguments:
+ *     + auts (square_matrix_t**) - a new array (to be freed) of all
+ *                                  the g with g^t * q * g = q. The
+ *                                  first is the identity, and the second
+ *                                  half are the negatives of the first.
+ *     + num_auts (slong*) - their number
+ *     + q (const square_matrix_t) - the gram matrix of a positive
+ *                                   definite lattice
+ *
+ * Returns:
+ *     + (bool) - false as for square_matrix_canonical_form, or when an
+ *                entry of an automorphism is larger than 2^20; then
+ *                auts and num_auts are not set
+ *
+ **********************************************************************
+ */
+
+bool square_matrix_automorphisms(square_matrix_t** auts, slong* num_auts, const square_matrix_t q);
+
 #endif // __CANONICAL_H__

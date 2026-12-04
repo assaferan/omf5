@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <time.h>
 
+#include <carat/datei.h>
 #include <flint/nmod_mat.h>
 
 #include "arith.h"
@@ -1182,18 +1183,64 @@ static STATUS test_greedy_large_diag()
   return is_ok ? SUCCESS : FAIL;
 }
 
-// Tests square_matrix_canonical_form on the lattices with the coefficients Q_coeffs and other_coeffs,
-// which are isometric: in their reductions they have to have the same canonical gram matrix, which is a
-// gram matrix of the lattice, and as many bases giving it as automorphisms.
-static STATUS test_canonical_of(const Z64* Q_coeffs, const Z64* other_coeffs, slong num_auts)
+// Tests aut_grp_init_square_matrix and aut_grp_order on the lattice of Q, whose automorphism group has
+// order n: the generators are automorphisms of Q, and the elements found from them are n distinct ones.
+static STATUS test_aut_grp_of(const square_matrix_t Q, slong n)
 {
-  square_matrix_t Q, other, canon, other_canon;
-  isometry_t s;
   aut_grp_t grp;
-  slong n, other_n;
+  square_matrix_t* elts;
+  square_matrix_t tr;
+  isometry_t s;
+  slong i, j;
   STATUS ret;
 
+  ret = (aut_grp_order(Q) == n) ? SUCCESS : FAIL;
+  aut_grp_init_square_matrix(grp, Q);
+  if (grp->order != n)
+    ret = FAIL;
+  for (i = 0; i < grp->num_gens; i++) {
+    isometry_init_set_square_matrix(s, grp->gens[i], 1);
+    if (!isometry_is_isom(s, Q, Q))
+      ret = FAIL;
+    isometry_clear(s);
+  }
+  if (ret == SUCCESS) {
+    // the elements are the transposes of the automorphisms
+    elts = (square_matrix_t*)malloc(n * sizeof(square_matrix_t));
+    aut_grp_get_elements(elts, grp);
+    for (i = 0; i < n; i++) {
+      square_matrix_transpose(tr, elts[i]);
+      isometry_init_set_square_matrix(s, tr, 1);
+      if (!isometry_is_isom(s, Q, Q))
+	ret = FAIL;
+      isometry_clear(s);
+      for (j = 0; j < i; j++)
+	if (square_matrix_is_equal(elts[i], elts[j]))
+	  ret = FAIL;
+    }
+    free(elts);
+  }
+  aut_grp_clear(grp);
+
+  return ret;
+}
+
+// Tests square_matrix_canonical_form on the lattices with the coefficients Q_coeffs and other_coeffs,
+// which are isometric: in their reductions they have to have the same canonical gram matrix, which is a
+// gram matrix of the lattice, and as many bases giving it as automorphisms. The automorphism group found
+// from these bases, in the reduction of the first and in its basis given, has to have the order of the one
+// CARAT finds, with generators which are automorphisms, generating as many distinct automorphisms.
+static STATUS test_canonical_of(const Z64* Q_coeffs, const Z64* other_coeffs, slong num_auts)
+{
+  square_matrix_t Q, other, canon, other_canon, Q_given;
+  isometry_t s;
+  slong n, other_n;
+  STATUS ret;
+  matrix_TYP* carat_Q;
+  bravais_TYP* carat_grp;
+
   square_matrix_init_set_symm(Q, Q_coeffs, "GG");
+  square_matrix_init_set_symm(Q_given, Q_coeffs, "GG");
   square_matrix_init_set_symm(other, other_coeffs, "GG");
   isometry_init(s);
   greedy_checked(Q, s);
@@ -1208,12 +1255,17 @@ static STATUS test_canonical_of(const Z64* Q_coeffs, const Z64* other_coeffs, sl
   ret = (square_matrix_is_equal(canon, other_canon) && (n == other_n) && (n == num_auts)) ? SUCCESS : FAIL;
   if (!is_isometric(s, Q, canon) || !isometry_is_isom(s, Q, canon))
     ret = FAIL;
-  aut_grp_init_square_matrix(grp, Q);
-  if (grp->order != n)
+  carat_Q = matrix_TYP_init_set_square_matrix(Q);
+  carat_grp = automorphism_group(carat_Q);
+  if (carat_grp->order != n)
     ret = FAIL;
-  aut_grp_clear(grp);
+  free_bravais(carat_grp);
+  free_mat(carat_Q);
+  if ((test_aut_grp_of(Q, n) != SUCCESS) || (test_aut_grp_of(Q_given, n) != SUCCESS))
+    ret = FAIL;
 
   square_matrix_clear(Q);
+  square_matrix_clear(Q_given);
   square_matrix_clear(other);
 
   return ret;
