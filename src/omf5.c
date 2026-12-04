@@ -27,6 +27,7 @@
 #include "io.h"
 #include "tests.h"
 #include "hecke.h"
+#include "nbr_data.h"
 #include "tq_table.h"
 #include "transport.h"
 #include "weight.h"
@@ -373,6 +374,13 @@ int main(int argc, char* argv[])
     return print_param_desc(argv);
   }
 
+  // the p^2-neighbors of T_{p^2} are computed for p up to NBR_DATA_MAX_PRIME (see nbr_data_init)
+  if (has_square && (p > NBR_DATA_MAX_PRIME)) {
+    fprintf(stderr, "Error: -square is supported for primes p <= %d (p^2 < 2^31), not for p = %d\n",
+	    NBR_DATA_MAX_PRIME, p);
+    return print_param_desc(argv);
+  }
+
   test_res = SUCCESS;
   
   if (do_tests) {
@@ -690,7 +698,7 @@ int print_param_desc(char* argv[])
   fprintf(stderr, "[form_idxs] is a comma-separated list of indices of forms in the space for which to compute the hecke eigenvalues. If not specified, computes for all of them.\n");
   fprintf(stderr, "If either L or p is not supplied, only decomposes the space, and finds Hecke eigenvectors.\n");
   fprintf(stderr, "If the flag -row is supplied in addition to -hecke, computes a single row.\n");
-  fprintf(stderr, "If the flag -square is supplied in addition to -p=p, computes also the eigenvalues of T_{p^2}, or with -hecke the Hecke matrix of T_{p^2} instead of that of T_p. The prime p may divide the discriminant.\n");
+  fprintf(stderr, "If the flag -square is supplied in addition to -p=p, computes also the eigenvalues of T_{p^2}, or with -hecke the Hecke matrix of T_{p^2} instead of that of T_p. The prime p may divide the discriminant, and is at most 46337.\n");
   fprintf(stderr, "If the flag -isom is supplied in addition to -genus=g, the genus includes the isometries.\n");
   fprintf(stderr, "If the flag -tests is supplied, additionally runs standard tests.\n");
   fprintf(stderr, "If the flag -nonlifts is supplied, computes eigenvalues only for the forms which are not lifts. It needs -prec=L, which determines the types of the forms, unless -idxs is supplied. Without -prec the types are printed as U (O for the old forms).\n");

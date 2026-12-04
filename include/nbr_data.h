@@ -49,6 +49,9 @@ typedef struct
 
 typedef nbr_data nbr_data_t[1];
 
+// the largest prime for which nbr_data_init computes the neighbors: the largest p with p^2 < 2^31
+#define NBR_DATA_MAX_PRIME 46337
+
 void nbr_data_init(nbr_data_t nbr_man, const square_matrix_t q, slong p_int, slong k);
 
 void nbr_data_clear(nbr_data_t nbr_man);

@@ -1,4 +1,6 @@
 #include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include <flint/nmod_mat.h>
 #include <flint/nmod_poly.h>
@@ -35,6 +37,16 @@ void nbr_data_init(nbr_data_t nbr_man, const square_matrix_t q, slong p_int, slo
 #endif // DEBUG_LEVEL_FULL
 
   assert(k > 0); // no perestroika operators in odd dimension
+
+  // The lift of the isotropic subspaces to p^2 (nbr_data_lift_subspace, nbr_data_update_skew_space) and
+  // the basis of the neighbor (nbr_data_build_neighbor) keep sums of at most 2k <= 4 products of residues
+  // modulo p^2 in words, which fit when 4 p^4 < 2^64, that is p^2 < 2^31. Larger p would need about p^3
+  // neighbors or more, far beyond any computation, so they are refused rather than computed wrongly.
+  if ((p_int < 2) || (p_int > NBR_DATA_MAX_PRIME)) {
+    fprintf(stderr, "Error: the p-neighbors are computed only for primes p <= %d (p^2 < 2^31), not for p = %ld\n",
+	    NBR_DATA_MAX_PRIME, (long)p_int);
+    exit(EXIT_FAILURE);
+  }
   
   fmpz_init_set_si(p, p_int);
   assert(fmpz_is_prime(p));
