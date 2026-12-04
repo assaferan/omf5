@@ -73,16 +73,11 @@ int process_isotropic_vector_nbr_data(nbr_data_t nbr_man, slong* T, const genus_
 {
   int i;
   clock_t cputime;
-  square_matrix_t nbr;
-  fmpz_mat_t nbr_fmpz, nbr_isom;
+  square_matrix_t nbr, nbr_isom;
 
   assert(genus->genus_reps->num_stored > 0);
   
-  fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
-  fmpz_mat_init(nbr_isom, QF_RANK, QF_RANK);
-  
-  nbr_data_build_neighbor(nbr_fmpz, nbr_isom, nbr_man);
-  square_matrix_set_fmpz_mat(nbr, nbr_fmpz);
+  nbr_data_build_neighbor_square(nbr, nbr_isom, nbr_man);
 
   cputime = clock();
   i = hash_table_indexof(genus->genus_reps, nbr, 0, theta_time, isom_time, num_isom);
@@ -91,9 +86,6 @@ int process_isotropic_vector_nbr_data(nbr_data_t nbr_man, slong* T, const genus_
   assert( (i >= 0) && (i <= genus->dims[0]));
 
   T[i]++;
-
-  fmpz_mat_clear(nbr_fmpz);
-  fmpz_mat_clear(nbr_isom);
 
   square_matrix_clear(nbr);
   
@@ -113,17 +105,13 @@ int process_isotropic_vector_nbr_data_all_conductors(nbr_data_t nbr_man, W64* sp
   square_matrix_t nbr;
   isometry_t s_nbr, s_inv;
   isometry_t hash_isom;
-  fmpz_mat_t nbr_fmpz, nbr_isom;
+  square_matrix_t nbr_isom;
 
   assert(genus->genus_reps->num_stored > 0);
   
-  fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
-  fmpz_mat_init(nbr_isom, QF_RANK, QF_RANK);
-  
-  nbr_data_build_neighbor(nbr_fmpz, nbr_isom, nbr_man);
-  square_matrix_set_fmpz_mat(nbr, nbr_fmpz);
+  nbr_data_build_neighbor_square(nbr, nbr_isom, nbr_man);
   // s_nbr is only composed and read by spinor_norm_isom below
-  isometry_init_set_fmpz_mat_no_inv(s_nbr, nbr_isom, (slong)FQ_NMOD_CTX_PRIME_UI(nbr_man->GF));
+  isometry_init_set_square_matrix_no_inv(s_nbr, nbr_isom, (slong)FQ_NMOD_CTX_PRIME_UI(nbr_man->GF));
   assert(gen_idx < genus->genus_reps->num_stored);
 #ifdef DEBUG_LEVEL_FULL
   assert(isometry_is_isom(s_nbr, genus->genus_reps->keys[gen_idx], nbr));
@@ -172,8 +160,6 @@ int process_isotropic_vector_nbr_data_all_conductors(nbr_data_t nbr_man, W64* sp
   isometry_clear(s_inv);
   isometry_clear(hash_isom);
   
-  fmpz_mat_clear(nbr_fmpz);
-  fmpz_mat_clear(nbr_isom);
 
   square_matrix_clear(nbr);
   

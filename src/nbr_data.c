@@ -30,7 +30,7 @@
 
 void nbr_data_init(nbr_data_t nbr_man, const square_matrix_t q, slong p_int, slong k)
 {
-  slong idx;
+  slong idx, k_idx;
   fmpz_t p, tmp;
 #ifdef DEBUG_LEVEL_FULL
   fq_nmod_t value;
@@ -51,6 +51,9 @@ void nbr_data_init(nbr_data_t nbr_man, const square_matrix_t q, slong p_int, slo
   fmpz_init_set_si(p, p_int);
   assert(fmpz_is_prime(p));
   fmpz_mat_init_set_square_matrix(nbr_man->q, q);
+  for (idx = 0; idx < QF_RANK; idx++)
+    for (k_idx = 0; k_idx < QF_RANK; k_idx++)
+      nbr_man->q_word[idx][k_idx] = q[idx][k_idx];
   fmpz_init(nbr_man->disc);
   fmpz_mat_det(nbr_man->disc, nbr_man->q);
   // (half) discriminant = det/2 when QF_RANK = 5 
@@ -1220,29 +1223,24 @@ void nbr_data_get_next_neighbor(nbr_data_t nbr_man)
   return;
 }
 
-/* fmpz_quad_transform in words, for a gram matrix and an isometry of rank 5 with entries below 2^31 in
-   absolute value: the products are then below 2^127. Returns false, with new_gram not set, when it does
-   not apply or an entry of the result does not fit in a word. */
-static bool fmpz_quad_transform_word(fmpz_mat_t new_gram, const fmpz_mat_t gram, const fmpz_mat_t isom, slong scale)
+/* s^t g s / scale^2 in words, for a gram matrix g and an isometry s of rank 5 with entries below 2^31 in
+   absolute value: the products are then below 2^127. Returns false, with res not set, when it does not
+   apply, the division is not exact, or an entry of the result does not fit in a word. */
+static bool quad_transform_small(slong res[QF_RANK][QF_RANK], const slong g[QF_RANK][QF_RANK],
+				 const slong s[QF_RANK][QF_RANK], slong scale)
 {
-  slong g[QF_RANK][QF_RANK], s[QF_RANK][QF_RANK], res[QF_RANK][QF_RANK];
+  slong out[QF_RANK][QF_RANK];
   __int128 sg[QF_RANK][QF_RANK], t;
-  slong i, j, k, x;
+  slong i, j, k;
   const slong bound = ((slong)1) << 31;
 
-  if ((fmpz_mat_nrows(gram) != QF_RANK) || (fmpz_mat_ncols(gram) != QF_RANK) ||
-      (fmpz_mat_nrows(isom) != QF_RANK) || (fmpz_mat_ncols(isom) != QF_RANK) || (scale == 0))
+  if (scale == 0)
     return false;
   for (i = 0; i < QF_RANK; i++)
-    for (j = 0; j < QF_RANK; j++) {
-      if (!fmpz_fits_si(fmpz_mat_entry(gram, i, j)) || !fmpz_fits_si(fmpz_mat_entry(isom, i, j)))
-	return false;
-      g[i][j] = fmpz_get_si(fmpz_mat_entry(gram, i, j));
-      s[i][j] = fmpz_get_si(fmpz_mat_entry(isom, i, j));
+    for (j = 0; j < QF_RANK; j++)
       if ((g[i][j] >= bound) || (g[i][j] <= -bound) || (s[i][j] >= bound) || (s[i][j] <= -bound))
 	return false;
-    }
-  // isom^t gram, with entries below 5 * 2^62
+  // s^t g, with entries below 5 * 2^62
   for (i = 0; i < QF_RANK; i++)
     for (j = 0; j < QF_RANK; j++) {
       t = 0;
@@ -1250,7 +1248,7 @@ static bool fmpz_quad_transform_word(fmpz_mat_t new_gram, const fmpz_mat_t gram,
 	t += (__int128)s[k][i] * g[k][j];
       sg[i][j] = t;
     }
-  // (isom^t gram) isom / scale^2, from sums below 25 * 2^93
+  // (s^t g) s / scale^2, from sums below 25 * 2^93
   for (i = 0; i < QF_RANK; i++)
     for (j = 0; j < QF_RANK; j++) {
       t = 0;
@@ -1262,9 +1260,34 @@ static bool fmpz_quad_transform_word(fmpz_mat_t new_gram, const fmpz_mat_t gram,
       t /= (__int128)scale * scale;
       if ((t > (__int128)WORD_MAX) || (t < (__int128)WORD_MIN))
 	return false;
-      x = (slong)t;
-      res[i][j] = x;
+      out[i][j] = (slong)t;
     }
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++)
+      res[i][j] = out[i][j];
+
+  return true;
+}
+
+/* fmpz_quad_transform in words (quad_transform_small). Returns false, with new_gram not set, when it
+   does not apply. */
+static bool fmpz_quad_transform_word(fmpz_mat_t new_gram, const fmpz_mat_t gram, const fmpz_mat_t isom, slong scale)
+{
+  slong g[QF_RANK][QF_RANK], s[QF_RANK][QF_RANK], res[QF_RANK][QF_RANK];
+  slong i, j;
+
+  if ((fmpz_mat_nrows(gram) != QF_RANK) || (fmpz_mat_ncols(gram) != QF_RANK) ||
+      (fmpz_mat_nrows(isom) != QF_RANK) || (fmpz_mat_ncols(isom) != QF_RANK))
+    return false;
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      if (!fmpz_fits_si(fmpz_mat_entry(gram, i, j)) || !fmpz_fits_si(fmpz_mat_entry(isom, i, j)))
+	return false;
+      g[i][j] = fmpz_get_si(fmpz_mat_entry(gram, i, j));
+      s[i][j] = fmpz_get_si(fmpz_mat_entry(isom, i, j));
+    }
+  if (!quad_transform_small(res, (const slong (*)[QF_RANK])g, (const slong (*)[QF_RANK])s, scale))
+    return false;
   for (i = 0; i < QF_RANK; i++)
     for (j = 0; j < QF_RANK; j++)
       fmpz_set_si(fmpz_mat_entry(new_gram, i, j), res[i][j]);
@@ -1755,6 +1778,87 @@ void nbr_data_build_neighbor(fmpz_mat_t nbr, fmpz_mat_t s, const nbr_data_t nbr_
 
   fmpz_mat_clear(hermite);
   
+  return;
+}
+
+/* nbr_data_build_neighbor in words: the same steps on the same entries, the Hermite form by
+   hermite_form_small and the gram matrix by quad_transform_small. Returns false, with nothing set, when one
+   of them does not apply; nbr_data_build_neighbor then gives the result with big integers. */
+static bool nbr_data_build_neighbor_word(square_matrix_t nbr, square_matrix_t s, const nbr_data_t nbr_man)
+{
+  slong p, p2, p3, i, j, k, n;
+  slong sw[QF_RANK][QF_RANK], h[QF_RANK][QF_RANK], st[QF_RANK][QF_RANK], g[QF_RANK][QF_RANK];
+  slong res[QF_RANK][QF_RANK];
+
+  n = fmpz_mat_nrows(nbr_man->q);
+  if (n != QF_RANK)
+    return false;
+  p = (slong)FQ_NMOD_CTX_PRIME_UI(nbr_man->GF);
+  p2 = p*p;
+  p3 = p2*p;
+  k = nbr_man->k;
+
+  // the rows of nbr_data_build_neighbor, with the same conversions to slong
+  for (i = 0; i < k; i++)
+    for (j = 0; j < n; j++)
+      sw[i][j] = (slong)nmod_mat_entry(nbr_man->X_skew, i, j);
+  for (i = 0; i < k; i++)
+    for (j = 0; j < n; j++)
+      sw[k+i][j] = (slong)(p2 * nmod_mat_entry(nbr_man->Z, i, j));
+  for (i = 0; i < n - 2*k; i++)
+    for (j = 0; j < n; j++)
+      sw[2*k+i][j] = (slong)(p * nmod_mat_entry(nbr_man->U, i, j));
+
+  if (!hermite_form_small(h, sw, p3))
+    return false;
+  for (i = 0; i < n; i++)
+    for (j = 0; j < n; j++) {
+      st[i][j] = h[j][i];
+      g[i][j] = nbr_man->q_word[i][j];
+    }
+  if (!quad_transform_small(res, (const slong (*)[QF_RANK])g, (const slong (*)[QF_RANK])st, p))
+    return false;
+  for (i = 0; i < n; i++)
+    for (j = 0; j < n; j++) {
+      nbr[i][j] = res[i][j];
+      s[i][j] = st[i][j];
+    }
+
+  return true;
+}
+
+void nbr_data_build_neighbor_square(square_matrix_t nbr, square_matrix_t s, const nbr_data_t nbr_man)
+{
+  fmpz_mat_t nbr_fmpz, s_fmpz;
+  bool is_word;
+#ifdef DEBUG
+  square_matrix_t nbr2, s2;
+#endif // DEBUG
+
+  is_word = nbr_data_build_neighbor_word(nbr, s, nbr_man);
+#ifndef DEBUG
+  if (is_word)
+    return;
+#endif // DEBUG
+
+  fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
+  fmpz_mat_init(s_fmpz, QF_RANK, QF_RANK);
+  nbr_data_build_neighbor(nbr_fmpz, s_fmpz, nbr_man);
+#ifdef DEBUG
+  if (is_word) {
+    // the words give what the big integers give
+    square_matrix_set_fmpz_mat(nbr2, nbr_fmpz);
+    square_matrix_set_fmpz_mat(s2, s_fmpz);
+    assert(square_matrix_is_equal(nbr, nbr2) && square_matrix_is_equal(s, s2));
+  }
+#endif // DEBUG
+  if (!is_word) {
+    square_matrix_set_fmpz_mat(nbr, nbr_fmpz);
+    square_matrix_set_fmpz_mat(s, s_fmpz);
+  }
+  fmpz_mat_clear(s_fmpz);
+  fmpz_mat_clear(nbr_fmpz);
+
   return;
 }
 

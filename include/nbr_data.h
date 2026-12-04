@@ -20,6 +20,7 @@ typedef struct
   nmod_mat_t quot_gram; // reduction modulo p^2
 
   fmpz_mat_t q; // the quadratic form
+  Z64 q_word[QF_RANK][QF_RANK]; // the same, in words
   fmpz_t disc;
 
   fq_nmod_mat_t p_std_gram;
@@ -62,6 +63,10 @@ void nbr_data_next_isotropic_subspace(nbr_data_t nbr_man);
 void nbr_data_lift_subspace(nbr_data_t nbr_man);
 
 void nbr_data_build_neighbor(fmpz_mat_t nbr, fmpz_mat_t s, const nbr_data_t nbr_man);
+
+// nbr_data_build_neighbor, with the neighbor and the isometry as square matrices: computed in words when
+// the entries fit, with the same result
+void nbr_data_build_neighbor_square(square_matrix_t nbr, square_matrix_t s, const nbr_data_t nbr_man);
 
 void nbr_data_get_next_neighbor(nbr_data_t nbr_man);
 

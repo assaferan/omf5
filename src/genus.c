@@ -371,13 +371,9 @@ static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_ma
   int i;
 #else
   nbr_data_t nbr_man;
-  fmpz_mat_t nbr_isom, nbr_fmpz;
+  square_matrix_t nbr_isom;
 #endif // NBR_DATA
 
-#ifdef NBR_DATA
-  fmpz_mat_init(nbr_isom, QF_RANK, QF_RANK);
-  fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
-#endif // NBR_DATA
 
   hash_table_init(slow_genus, genus_size);
   hash_table_add(slow_genus, q);
@@ -449,8 +445,7 @@ static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_ma
 #else
 	nbr_data_init(nbr_man, slow_genus->keys[current], p, 1);
 	while ((!(nbr_data_has_ended(nbr_man))) && (!genus_full)) {
-	  nbr_data_build_neighbor(nbr_fmpz, nbr_isom, nbr_man);
-	  square_matrix_set_fmpz_mat(nbr, nbr_fmpz);
+	  nbr_data_build_neighbor_square(nbr, nbr_isom, nbr_man);
 #endif // NBR_DATA
 	  
 #ifdef DEBUG_LEVEL_FULL
@@ -509,7 +504,7 @@ static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_ma
 	    printf("no Isometry found, adding neighbor...\n");
 #endif // DEBUG_LEVEL_FULL
 #ifdef NBR_DATA
-	    isometry_init_set_fmpz_mat(s, nbr_isom, p); 
+	    isometry_init_set_square_matrix(s, nbr_isom, p);
 #endif // NBR_DATA
 #ifdef DEBUG_LEVEL_FULL
 	    assert(isometry_is_isom(s, slow_genus->keys[current], nbr));
@@ -584,10 +579,6 @@ static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_ma
   fmpq_clear(mass_form);
   fmpz_clear(prime);
     
-#ifdef NBR_DATA
-  fmpz_mat_clear(nbr_fmpz);
-  fmpz_mat_clear(nbr_isom);
-#endif // NBR_DATA
 
   return !failed;
 }

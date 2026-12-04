@@ -128,6 +128,7 @@ void isometry_init_set_fmpz_mat(isometry_t, const fmpz_mat_t s, Z64 denom);
 
 /* As isometry_init_set_fmpz_mat, without the inverse (see isometry_drop_inv). */
 void isometry_init_set_fmpz_mat_no_inv(isometry_t isom, const fmpz_mat_t s, Z64 denom);
+void isometry_init_set_square_matrix_no_inv(isometry_t isom, const square_matrix_t s, Z64 denom);
 
 /* Stops keeping the inverse of isom, for an isometry which is only multiplied and read by its matrix, such as
    by spinor_norm_isom: the products with it (isometry_mul) do not find their inverses either, which saves
