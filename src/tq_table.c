@@ -65,7 +65,7 @@ void tq_table_init(tq_table_t T, const genus_t genus, int q)
   slong j, idx, h, n, max_lines;
   int i, k;
   nbr_data_t nbr_man;
-  fmpz_mat_t nbr_fmpz, nbr_isom;
+  square_matrix_t nbr_isom;
   square_matrix_t nbr;
   isometry_t s_nbr, hash_isom, s_inv, s_norm;
   vector_t w;
@@ -92,8 +92,6 @@ void tq_table_init(tq_table_t T, const genus_t genus, int q)
   // not divide the discriminant, so the radical is 0, or a line at q = 2): at most q^3 + q^2 + q + 1
   max_lines = (slong)q * q * q + (slong)q * q + q + 1;
 
-  fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
-  fmpz_mat_init(nbr_isom, QF_RANK, QF_RANK);
   num_isom = 0;
   theta_time = isom_time = 0;
 
@@ -126,9 +124,8 @@ void tq_table_init(tq_table_t T, const genus_t genus, int q)
       normalize_mod_p(T->line[j][n], q);
 
       // as in process_isotropic_vector_nbr_data_all_conductors
-      nbr_data_build_neighbor(nbr_fmpz, nbr_isom, nbr_man);
-      square_matrix_set_fmpz_mat(nbr, nbr_fmpz);
-      isometry_init_set_fmpz_mat(s_nbr, nbr_isom, q);
+      nbr_data_build_neighbor_square(nbr, nbr_isom, nbr_man);
+      isometry_init_set_square_matrix(s_nbr, nbr_isom, q);
       i = hash_table_index_and_isom_pair(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
       assert((0 <= i) && (i < h));
 
@@ -161,8 +158,6 @@ void tq_table_init(tq_table_t T, const genus_t genus, int q)
     nbr_data_clear(nbr_man);
   }
 
-  fmpz_mat_clear(nbr_fmpz);
-  fmpz_mat_clear(nbr_isom);
   return;
 }
 

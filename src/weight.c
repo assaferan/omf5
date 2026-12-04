@@ -1788,14 +1788,11 @@ static void weight_moments(weight_mom_struct*** mom, const genus_t genus, const 
 
   if (k == 2) {
     nbr_data_t nd;
-    fmpz_mat_t nbr_fmpz, nbr_isom;
-    fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
-    fmpz_mat_init(nbr_isom, QF_RANK, QF_RANK);
+    square_matrix_t nbr_isom;
     nbr_data_init(nd, genus->genus_reps->keys[j], p, 2);
     while (!nbr_data_has_ended(nd)) {
-      nbr_data_build_neighbor(nbr_fmpz, nbr_isom, nd);
-      square_matrix_set_fmpz_mat(nbr, nbr_fmpz);
-      isometry_init_set_fmpz_mat(s_nbr, nbr_isom, p);
+      nbr_data_build_neighbor_square(nbr, nbr_isom, nd);
+      isometry_init_set_square_matrix(s_nbr, nbr_isom, p);
       i = hash_table_index_and_isom(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
       isometry_muleq_left(s_nbr, genus->isoms[j]);
       isometry_muleq_right(s_nbr, hash_isom);
@@ -1810,8 +1807,6 @@ static void weight_moments(weight_mom_struct*** mom, const genus_t genus, const 
       nbr_data_get_next_neighbor(nd);
     }
     nbr_data_clear(nd);
-    fmpz_mat_clear(nbr_fmpz);
-    fmpz_mat_clear(nbr_isom);
   }
   else if (!((hecke_transport_table_for(p) != NULL) &&
 	      weight_moments_transport(mom, genus, W, j, p, npts, PX, PY, hecke_transport_table_for(p), vec, xm, ym))) {
@@ -2501,7 +2496,7 @@ static void hecke_weight_rho_classes(fmpq_mat_struct* T, const genus_t genus, co
   fmpq_mat_t** acc;
   fmpq_mat_t R, M;
   nbr_data_t nbr_man;
-  fmpz_mat_t nbr_fmpz, nbr_isom;
+  square_matrix_t nbr_isom;
   square_matrix_t nbr;
   isometry_t s_nbr, hash_isom, s_inv;
   fmpz_t pa;
@@ -2525,8 +2520,6 @@ static void hecke_weight_rho_classes(fmpq_mat_struct* T, const genus_t genus, co
   fmpz_pow_ui(pa, pa, (k == 1) ? W->a : 2 * W->a);
   fmpq_mat_init(R, W->dim, W->dim);
   fmpq_mat_init(M, W->dim, W->dim);
-  fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
-  fmpz_mat_init(nbr_isom, QF_RANK, QF_RANK);
   theta_time = isom_time = 0;
   num_isom = 0;
 
@@ -2558,9 +2551,8 @@ static void hecke_weight_rho_classes(fmpq_mat_struct* T, const genus_t genus, co
     while (!nbr_data_has_ended(nbr_man)) {
       // the isometry from the first lattice to itself through this neighbor, as in
       // process_isotropic_vector_nbr_data_all_conductors
-      nbr_data_build_neighbor(nbr_fmpz, nbr_isom, nbr_man);
-      square_matrix_set_fmpz_mat(nbr, nbr_fmpz);
-      isometry_init_set_fmpz_mat(s_nbr, nbr_isom, p);
+      nbr_data_build_neighbor_square(nbr, nbr_isom, nbr_man);
+      isometry_init_set_square_matrix(s_nbr, nbr_isom, p);
       i = hash_table_index_and_isom(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
       assert((0 <= i) && (i < h));
       isometry_muleq_left(s_nbr, genus->isoms[j]);
@@ -2603,8 +2595,6 @@ static void hecke_weight_rho_classes(fmpq_mat_struct* T, const genus_t genus, co
   free(acc);
   fmpq_mat_clear(R);
   fmpq_mat_clear(M);
-  fmpz_mat_clear(nbr_fmpz);
-  fmpz_mat_clear(nbr_isom);
   fmpz_clear(pa);
 }
 

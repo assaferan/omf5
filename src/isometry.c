@@ -81,6 +81,16 @@ void isometry_init_set_fmpz_mat_no_inv(isometry_t isom, const fmpz_mat_t s, Z64 
   return;
 }
 
+/* as isometry_init_set_square_matrix, without the inverse (see isometry_drop_inv) */
+void isometry_init_set_square_matrix_no_inv(isometry_t isom, const square_matrix_t s, Z64 denom)
+{
+  square_matrix_set(isom->s, s);
+  isom->denom = denom;
+  isometry_drop_inv(isom);
+
+  return;
+}
+
 /* stop keeping the inverse of isom */
 void isometry_drop_inv(isometry_t isom)
 {

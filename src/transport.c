@@ -1547,7 +1547,7 @@ static slong transport_col(slong* hist, transport_visit_fn visit, void* ctx, int
   lattice_set_struct lseen;
   transport_item* stack;
   transport_item item, child;
-  fmpz_mat_t nbr_fmpz, s_fmpz;
+  square_matrix_t s_sq;
   square_matrix_t square_one;
 
   assert(q != p);
@@ -1685,8 +1685,6 @@ static slong transport_col(slong* hist, transport_visit_fn visit, void* ctx, int
 			    ((a < grp->num_gens + num_gs) ? gs[a - grp->num_gens]->s : loops[a - grp->num_gens - num_gs].h));
   else {
     lattice_set_init(&lseen, p, num_nbrs);
-    fmpz_mat_init(nbr_fmpz, QF_RANK, QF_RANK);
-    fmpz_mat_init(s_fmpz, QF_RANK, QF_RANK);
   }
   cap_items = 1024;
   stack = (transport_item*)malloc(cap_items * sizeof(transport_item));
@@ -1707,17 +1705,15 @@ static slong transport_col(slong* hist, transport_visit_fn visit, void* ctx, int
 	has_root = is_new && nbr_process_build_nb_and_isom(nbr, s_nbr, nbr_man);
       }
       else {
-	nbr_data_build_neighbor(nbr_fmpz, s_fmpz, nd);
+	nbr_data_build_neighbor_square(nbr, s_sq, nd);
 	for (r = 0; r < QF_RANK; r++)
 	  for (c = 0; c < QF_RANK; c++)
-	    B[r][c] = (Z64)(((fmpz_get_si(fmpz_mat_entry(s_fmpz, r, c)) % m) + m) % m);
+	    B[r][c] = ((s_sq[r][c] % m) + m) % m;
 	lattice_key(key, &lseen, (const Z64 (*)[QF_RANK])B);
 	is_new = lattice_set_insert(&lseen, key);
 	has_root = is_new;
-	if (has_root) {
-	  square_matrix_set_fmpz_mat(nbr, nbr_fmpz);
-	  isometry_init_set_fmpz_mat(s_nbr, s_fmpz, p);
-	}
+	if (has_root)
+	  isometry_init_set_square_matrix(s_nbr, s_sq, p);
       }
       if (has_root) {
 	// a new orbit: its first neighbor is tested for isometry
@@ -1814,8 +1810,6 @@ static slong transport_col(slong* hist, transport_visit_fn visit, void* ctx, int
     seen_set_clear(&seen);
   else {
     lattice_set_clear(&lseen);
-    fmpz_mat_clear(nbr_fmpz);
-    fmpz_mat_clear(s_fmpz);
     nbr_data_clear(nd);
   }
   for (a = 0; a < grp->num_gens; a++)
