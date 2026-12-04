@@ -39,12 +39,11 @@ typedef struct
   slong skew_dim;
   fq_nmod_mat_t p_skew;
 
-  fq_nmod_mat_t iso_subspace;
+  ulong iso_subspace[QF_RANK][QF_RANK]; // the current isotropic subspace modulo p, in its first k rows
   nmod_mat_t X, Z, U, X_skew;
   // fmpz_mat_t X, Z, U, X_skew;
   bool is_done;
   bool is_skew_init;
-  bool is_iso_subspace_init;
   
 } nbr_data;
 

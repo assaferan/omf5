@@ -23,6 +23,13 @@ typedef struct
 
   fq_nmod_mpoly_ctx_t R; // polynomial ring for p_isotropic_param
 
+  // The terms of the entries of p_isotropic_param in the free variables, for evaluating them:
+  // entry e has the terms term_start[e] to term_start[e+1]-1, the term t has coefficient
+  // term_coeff[t] and the exponent term_exp[t*num_free_vars+v] in the free variable v.
+  slong* term_start;
+  ulong* term_coeff;
+  ulong* term_exp;
+
   bool is_params_init;
   
 } pivot_data;

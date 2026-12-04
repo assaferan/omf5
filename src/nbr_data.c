@@ -2,6 +2,7 @@
 
 #include <flint/nmod_mat.h>
 #include <flint/nmod_poly.h>
+#include <flint/nmod_vec.h>
 
 #include "carat/matrix.h"
 
@@ -128,7 +129,6 @@ void nbr_data_init(nbr_data_t nbr_man, const square_matrix_t q, slong p_int, slo
   nbr_man->skew_dim = k*(k-1)/2;
   nbr_man->is_done = false;
   nbr_man->pivots->num_params = 0;
-  nbr_man->is_iso_subspace_init = false;
 
   nbr_data_next_isotropic_subspace(nbr_man);
 
@@ -155,8 +155,6 @@ void nbr_data_clear(nbr_data_t nbr_man)
   nmod_mat_clear(nbr_man->X);
   nmod_mat_clear(nbr_man->Z);
   nmod_mat_clear(nbr_man->U);
-  if (nbr_man->is_iso_subspace_init)
-    fq_nmod_mat_clear(nbr_man->iso_subspace, nbr_man->GF);
   if (nbr_man->pivots->is_params_init)
     pivot_data_params_clear(nbr_man->pivots);
   pivot_data_clear(nbr_man->pivots);
@@ -173,13 +171,36 @@ void nbr_data_clear(nbr_data_t nbr_man)
   fmpz_mat_clear(nbr_man->q);
 }
 
+#ifdef DEBUG_LEVEL_FULL
+static void nbr_data_print_iso_subspace(const nbr_data_t nbr_man)
+{
+  slong i, j;
+
+  printf("[");
+  for (i = 0; i < nbr_man->k; i++) {
+    printf("[");
+    for (j = 0; j < QF_RANK; j++)
+      printf((j == 0) ? "%lu" : " %lu", nbr_man->iso_subspace[i][j]);
+    printf("]");
+  }
+  printf("]");
+  return;
+}
+#endif // DEBUG_LEVEL_FULL
+
+// GCC 11 and later warn wrongly about the reads of the field context in the functions below.
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
+#pragma GCC diagnostic ignored "-Wstringop-overread"
+#endif
 void nbr_data_next_isotropic_subspace(nbr_data_t nbr_man)
 {
-  // fq_nmod_mat_t eval_list;
-  fq_nmod_struct** eval_list;
-  slong i, j, pos, n;
+  slong i, j, t, v, e, pos, n, nfv;
+  ulong val, term, x;
+  ulong params[QF_RANK*QF_RANK];
   bool all_zero;
   fq_nmod_t one;
+  nmod_t mod_p;
+  pivot_data* piv;
 #ifdef DEBUG_LEVEL_FULL
   const char* var_names[10] = {"x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10"};
 #endif // DEBUG_LEVEL_FULL
@@ -196,10 +217,6 @@ void nbr_data_next_isotropic_subspace(nbr_data_t nbr_man)
       // Reset the pivot pointer so that we can loop through
       //  the isotropic subspaces again if needed.
       nbr_man->pivots->pivot_ptr = 0;
-      if (nbr_man->is_iso_subspace_init) {
-	fq_nmod_mat_clear(nbr_man->iso_subspace, nbr_man->GF);
-	nbr_man->is_iso_subspace_init = false;
-      }
       nbr_man->is_done = true;
       return;
     }
@@ -209,35 +226,30 @@ void nbr_data_next_isotropic_subspace(nbr_data_t nbr_man)
     nbr_data_params_init(nbr_man->pivots, nbr_man);
   }
 
-  // The list of evaluation values.
-  // fq_nmod_mat_init(eval_list, 1, n * nbr_man->k, nbr_man->GF);
-  // fq_nmod_mat_zero(eval_list, nbr_man->GF);
-  eval_list = (fq_nmod_struct**)malloc(n*nbr_man->k*sizeof(fq_nmod_struct*));
-  for (i = 0; i < n * nbr_man->k; i++) {
-    eval_list[i] = (fq_nmod_struct*)malloc(sizeof(fq_nmod_struct));
-    fq_nmod_init(eval_list[i], nbr_man->GF);
-    fq_nmod_zero(eval_list[i], nbr_man->GF);
-  }
-
   assert(nbr_man->pivots->is_params_init);
   
   // Produce the isotropic subspace corresponding to the current
-  //  parameters.
-
-  for (i = 0; i < nbr_man->pivots->num_params; i++)
-    // fq_nmod_set(fq_nmod_mat_entry(eval_list,0,i), nbr_man->pivots->params[i], nbr_man->GF);
-    fq_nmod_set(eval_list[nbr_man->pivots->free_vars[i]], nbr_man->pivots->params[i], nbr_man->GF);
-
-  if (nbr_man->is_iso_subspace_init)
-    fq_nmod_mat_clear(nbr_man->iso_subspace, nbr_man->GF);
-  // The basis for the current isotropic subspace.
-  fq_nmod_mat_init(nbr_man->iso_subspace, nbr_man->k, n, nbr_man->GF);
-  nbr_man->is_iso_subspace_init = true;
+  //  parameters, by evaluating the parametrization at them, the other variables being 0.
+  piv = nbr_man->pivots;
+  nfv = piv->num_free_vars;
+  assert(piv->num_params == nfv);
+  assert(nfv <= QF_RANK*QF_RANK);
+  nmod_init(&mod_p, FQ_NMOD_CTX_PRIME_UI(nbr_man->GF));
+  for (v = 0; v < nfv; v++)
+    params[v] = nmod_poly_get_coeff_ui(piv->params[v], 0);
   for (i = 0; i < nbr_man->k; i++) {
     for (j = 0; j < n; j++) {
-      fq_nmod_mpoly_evaluate_all_fq_nmod(fq_nmod_mat_entry(nbr_man->iso_subspace,i,j),
-					 fq_nmod_mpoly_mat_entry(nbr_man->pivots->p_isotropic_param,i,j),
-					 eval_list, nbr_man->pivots->R);
+      val = 0;
+      for (t = piv->term_start[i*n+j]; t < piv->term_start[i*n+j+1]; t++) {
+	term = piv->term_coeff[t];
+	for (v = 0; v < nfv; v++) {
+	  x = params[v];
+	  for (e = piv->term_exp[t*nfv+v]; e > 0; e--)
+	    term = nmod_mul(term, x, mod_p);
+	}
+	val = nmod_add(val, term, mod_p);
+      }
+      nbr_man->iso_subspace[i][j] = val;
     }
   }
 
@@ -254,7 +266,7 @@ void nbr_data_next_isotropic_subspace(nbr_data_t nbr_man)
   fq_nmod_mpoly_mat_print(nbr_man->pivots->p_isotropic_param, var_names, nbr_man->pivots->R);
   printf("\n");
   printf("isotropic_subspace = ");
-  fq_nmod_mat_print_pretty(nbr_man->iso_subspace, nbr_man->GF);
+  nbr_data_print_iso_subspace(nbr_man);
   printf("\n");
 #endif // DEBUG_LEVEL_FULL
 
@@ -288,20 +300,15 @@ void nbr_data_next_isotropic_subspace(nbr_data_t nbr_man)
     pivot_data_params_clear(nbr_man->pivots);
   }
   
-  // fq_nmod_mat_clear(eval_list, nbr_man->GF);
-  for (i = 0; i < n * nbr_man->k; i++) {
-    fq_nmod_clear(eval_list[i], nbr_man->GF);
-    free(eval_list[i]);
-  }
-  free(eval_list);
-  
   return;
 }
 
 void nbr_data_params_init(pivot_data_t pivots, const nbr_data_t nbr_man)
 {
   slong* pivot;
-  slong rank, row, col, remove_idx, remove_size, rows, i, j, c, data_idx, vec_idx, n;
+  slong rank, row, col, remove_idx, remove_size, rows, i, j, c, data_idx, vec_idx, n, num_terms, t;
+  ulong* exp;
+  fq_nmod_t coeff;
   // Keep a list of non-free variables from which we will determine the
   //  free variables when we are done.
   slong* remove;
@@ -592,6 +599,36 @@ void nbr_data_params_init(pivot_data_t pivots, const nbr_data_t nbr_man)
     }
   }
 
+  // Keep the terms of the parametrization in the free variables, as the other variables are set to 0.
+  pivots->term_start = (slong*)malloc((rank+1)*sizeof(slong));
+  num_terms = 0;
+  for (i = 0; i < rank; i++)
+    num_terms += fq_nmod_mpoly_length(fq_nmod_mpoly_mat_entry(pivots->p_isotropic_param, i / n, i % n), pivots->R);
+  pivots->term_coeff = (ulong*)malloc(num_terms*sizeof(ulong));
+  pivots->term_exp = (ulong*)malloc((num_terms*(pivots->num_free_vars)+1)*sizeof(ulong));
+  exp = (ulong*)malloc(rank*sizeof(ulong));
+  fq_nmod_init(coeff, nbr_man->GF);
+  num_terms = 0;
+  for (i = 0; i < rank; i++) {
+    pivots->term_start[i] = num_terms;
+    for (t = 0; t < fq_nmod_mpoly_length(fq_nmod_mpoly_mat_entry(pivots->p_isotropic_param, i / n, i % n), pivots->R); t++) {
+      fq_nmod_mpoly_get_term_exp_ui(exp, fq_nmod_mpoly_mat_entry(pivots->p_isotropic_param, i / n, i % n), t, pivots->R);
+      fq_nmod_mpoly_get_term_coeff_fq_nmod(coeff, fq_nmod_mpoly_mat_entry(pivots->p_isotropic_param, i / n, i % n), t, pivots->R);
+      appears = false;
+      for (j = 0, c = 0; j < rank; j++) {
+	if ((c < pivots->num_free_vars) && (pivots->free_vars[c] == j))
+	  pivots->term_exp[num_terms*(pivots->num_free_vars) + c++] = exp[j];
+	else if (exp[j] != 0)
+	  appears = true;
+      }
+      if (appears) continue;
+      pivots->term_coeff[num_terms++] = nmod_poly_get_coeff_ui(coeff, 0);
+    }
+  }
+  pivots->term_start[rank] = num_terms;
+  fq_nmod_clear(coeff, nbr_man->GF);
+  free(exp);
+
   pivots->is_params_init = true;
   
   for (i = 0; i < rank; i++) {
@@ -623,38 +660,38 @@ void nbr_data_params_init(pivot_data_t pivots, const nbr_data_t nbr_man)
   return;
 }
 
-void nmod_mat_gram(nmod_mat_t gram, const nmod_mat_t B, const nmod_mat_t q, slong pp)
+/* The gram matrix B q B^t modulo mod.n of the first n rows of B, for B and q reduced modulo mod.n:
+   it is the same residue modulo mod.n for any order of the operations. */
+static void gram_mod(ulong gram[QF_RANK][QF_RANK], ulong B[QF_RANK][QF_RANK], const nmod_mat_t q, slong n, nmod_t mod)
 {
-  nmod_mat_t Bq, B_t;
-  slong i,j,n;
+  ulong Bq[QF_RANK][QF_RANK];
+  ulong sum;
+  slong i, j, l;
 
-  n = nmod_mat_nrows(B);
-  assert(n == nmod_mat_ncols(B));
-  
-  nmod_mat_init(Bq, n, n, pp);
-  nmod_mat_init(B_t, n, n, pp);
-
-  nmod_mat_mul(Bq, B, q);
-  nmod_mat_transpose(B_t, B);
-  nmod_mat_mul(gram, Bq, B_t);
-
-  // !! TODO - this isn't necessary only for debugging versus magma
   for (i = 0; i < n; i++)
-    for (j = 0; j < n; j++)
-      nmod_mat_entry(gram,i,j) %= pp;
-  
-  nmod_mat_clear(B_t);
-  nmod_mat_clear(Bq);
+    for (j = 0; j < n; j++) {
+      sum = 0;
+      for (l = 0; l < n; l++)
+	sum = nmod_add(sum, nmod_mul(B[i][l], nmod_mat_entry(q, l, j), mod), mod);
+      Bq[i][j] = sum;
+    }
+
+  for (i = 0; i < n; i++)
+    for (j = 0; j < n; j++) {
+      sum = 0;
+      for (l = 0; l < n; l++)
+	sum = nmod_add(sum, nmod_mul(Bq[i][l], B[j][l], mod), mod);
+      gram[i][j] = sum;
+    }
+
   return;
 }
 
-void nmod_mat_gram_fmpz_mat(nmod_mat_t gram, const nmod_mat_t B, const fmpz_mat_t q)
+/* The gram matrix B q B^t of the first n rows of B over the integers, each entry truncated to a word. */
+static void gram_exact(ulong gram[QF_RANK][QF_RANK], ulong B[QF_RANK][QF_RANK], const fmpz_mat_t q, slong n)
 {
   fmpz_mat_t B_fmpz, Bq, B_t, gram_fmpz;
-  slong i,j,n;
-
-  n = nmod_mat_nrows(B);
-  assert(n == nmod_mat_ncols(B));
+  slong i, j;
 
   fmpz_mat_init(B_fmpz, n, n);
   fmpz_mat_init(gram_fmpz, n, n);
@@ -663,7 +700,7 @@ void nmod_mat_gram_fmpz_mat(nmod_mat_t gram, const nmod_mat_t B, const fmpz_mat_
 
   for (i = 0; i < n; i++)
     for (j = 0; j < n; j++)
-      fmpz_set_si(fmpz_mat_entry(B_fmpz,i,j), nmod_mat_entry(B,i,j));
+      fmpz_set_si(fmpz_mat_entry(B_fmpz,i,j), B[i][j]);
 
   fmpz_mat_mul(Bq, B_fmpz, q);
   fmpz_mat_transpose(B_t, B_fmpz);
@@ -671,8 +708,8 @@ void nmod_mat_gram_fmpz_mat(nmod_mat_t gram, const nmod_mat_t B, const fmpz_mat_
 
   for (i = 0; i < n; i++)
     for (j = 0; j < n; j++)
-      nmod_mat_entry(gram, i, j) = fmpz_get_si(fmpz_mat_entry(gram_fmpz,i,j));
-  
+      gram[i][j] = fmpz_get_si(fmpz_mat_entry(gram_fmpz,i,j));
+
   fmpz_mat_clear(B_t);
   fmpz_mat_clear(Bq);
   fmpz_mat_clear(B_fmpz);
@@ -680,22 +717,39 @@ void nmod_mat_gram_fmpz_mat(nmod_mat_t gram, const nmod_mat_t B, const fmpz_mat_
   return;
 }
 
+#ifdef DEBUG_LEVEL_FULL
+static void print_rows(ulong M[QF_RANK][QF_RANK], slong rows, slong cols)
+{
+  slong i, j;
+
+  printf("[");
+  for (i = 0; i < rows; i++) {
+    printf("[");
+    for (j = 0; j < cols; j++)
+      printf((j == 0) ? "%lu" : " %lu", M[i][j]);
+    printf("]");
+  }
+  printf("]");
+  return;
+}
+#endif // DEBUG_LEVEL_FULL
+
 void nbr_data_lift_subspace(nbr_data_t nbr_man)
 {
   slong p;
   slong* pivots;
-  slong* paired;
+  slong paired[QF_RANK];
   slong j = 0;
   slong i, l, u_idx, n;
   slong h_dim, delta, a, half, gram2, scalar;
-  fq_nmod_mat_t basis, basis_t, x, z, u;
-  bool* excluded;
-  nmod_mat_t B, X_new, Z_new;
-  // fmpz_mat_t B;
-  nmod_mat_t gram;
+  bool excluded[QF_RANK];
+  // The basis modulo p, and the coordinates, gram matrix and lifts modulo p^2.
+  ulong basis[QF_RANK][QF_RANK];
+  ulong B[QF_RANK][QF_RANK], gram[QF_RANK][QF_RANK], X_new[QF_RANK][QF_RANK], Z_new[QF_RANK][QF_RANK];
+  nmod_t mod_p, mod_pp;
 
 #ifdef DEBUG
-  nmod_mat_t temp;
+  ulong temp[QF_RANK][QF_RANK];
 #endif // DEBUG
 
 #ifdef DEBUG_LEVEL_FULL
@@ -706,8 +760,11 @@ void nbr_data_lift_subspace(nbr_data_t nbr_man)
 
   n = fmpz_mat_nrows(nbr_man->q);
   assert(n == fmpz_mat_ncols(nbr_man->q));
+  assert(n <= QF_RANK);
   
   p = (slong)FQ_NMOD_CTX_PRIME_UI(nbr_man->GF);
+  nmod_init(&mod_p, p);
+  nmod_init(&mod_pp, p*p);
 
   assert(nbr_man->pivots->pivot_ptr >= 1);
 
@@ -723,7 +780,7 @@ void nbr_data_lift_subspace(nbr_data_t nbr_man)
   fq_nmod_mat_print_pretty(nbr_man->p_basis, nbr_man->GF);
   printf("\n");
   printf("iso_subspace is \n");
-  fq_nmod_mat_print_pretty(nbr_man->iso_subspace, nbr_man->GF);
+  nbr_data_print_iso_subspace(nbr_man);
   printf("\n");
   printf("pivots = ");
   for (i = 0; i < num_pivots; i++)
@@ -731,81 +788,28 @@ void nbr_data_lift_subspace(nbr_data_t nbr_man)
   printf("\n");
 #endif // DEBUG_LEVEL_FULL
 
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-  fq_nmod_mat_init_set(basis, nbr_man->p_basis, nbr_man->GF);
-  // Set up the correct basis vectors.
-  for (i = 0; i < nbr_man->k; i++) {
-    // Replaced for by while because gcc compiler was behaving weird
-    j = pivots[i] + 1;
-    while (j < n) {
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-      fq_nmod_mat_add_col(basis, pivots[i], j, fq_nmod_mat_entry(nbr_man->iso_subspace,i,j), nbr_man->GF);
-      j++;
-    }
-  }
+  // Set up the correct basis vectors: add to the column of each pivot the columns after it, with the
+  // coefficients of the isotropic subspace.
+  for (i = 0; i < n; i++)
+    for (j = 0; j < n; j++)
+      basis[i][j] = nmod_poly_get_coeff_ui(fq_nmod_mat_entry(nbr_man->p_basis,i,j),0);
+  for (i = 0; i < nbr_man->k; i++)
+    for (j = pivots[i] + 1; j < n; j++)
+      for (l = 0; l < n; l++)
+	basis[l][pivots[i]] = nmod_add(basis[l][pivots[i]], nmod_mul(basis[l][j], nbr_man->iso_subspace[i][j], mod_p), mod_p);
   
 #ifdef DEBUG_LEVEL_FULL
   printf("the correct basis vectors are \n");
-  fq_nmod_mat_print_pretty(basis, nbr_man->GF);
+  print_rows(basis, n, n);
   printf("\n");
 #endif // DEBUG_LEVEL_FULL
 
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-  fq_nmod_mat_init(basis_t, fq_nmod_mat_ncols(basis, nbr_man->GF), fq_nmod_mat_nrows(basis, nbr_man->GF), nbr_man->GF);
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-  omf5_fq_nmod_mat_transpose(basis_t, basis, nbr_man->GF);
-  
-  // Extract our target isotropic subspace modulo p
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-  fq_nmod_mat_init(x, nbr_man->k, n, nbr_man->GF);
-  for (i = 0; i < nbr_man->k; i++)
-    for (j = 0; j < n; j++)
-      fq_nmod_set(fq_nmod_mat_entry(x,i,j), fq_nmod_mat_entry(basis_t, pivots[i],j), nbr_man->GF);
-
-#ifdef DEBUG_LEVEL_FULL
-  printf("x = ");
-  fq_nmod_mat_print_pretty(x, nbr_man->GF);
-  printf("\n");
-#endif // DEBUG_LEVEL_FULL
-
-  // Extract the hyperbolic complement modulo p.
-  //  printf("initializing z and paired...\n");
-
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-  fq_nmod_mat_init(z, nbr_man->k, n, nbr_man->GF);
-  paired = (slong*)malloc((nbr_man->k)*sizeof(slong));
+  // Our target isotropic subspace modulo p is in the columns at the pivots, the hyperbolic complement
+  // in the columns paired with them, and the remaining basis vectors in the other columns.
   h_dim = 2 * nbr_man->witt_index;
-  // printf("h_dim = %ld\n", h_dim);
-  for (i = 0 ; i < nbr_man->k; i++) {
-    // printf("paired[%ld] = %ld - 1 - pivots[%ld]\n", i, h_dim, nbr_man->k-1-i);
+  for (i = 0 ; i < nbr_man->k; i++)
     paired[i] = h_dim - 1 - pivots[nbr_man->k-1-i];
-  }
-  for (i = 0; i < nbr_man->k; i++)
-    for (j = 0; j < n; j++) {
-      // printf("z(%ld,%ld) = basis_t(%ld,%ld)\n", i, j, paired[i],j);
-      fq_nmod_set(fq_nmod_mat_entry(z,i,j), fq_nmod_mat_entry(basis_t, paired[i],j), nbr_man->GF);
-    }
 
-#ifdef DEBUG_LEVEL_FULL
-  printf("z = ");
-  fq_nmod_mat_print_pretty(z, nbr_man->GF);
-  printf("\n");
-#endif // DEBUG_LEVEL_FULL
-
-  // Extract the remaining basis vectors.
-  excluded = (bool*)malloc(n * sizeof(bool));
   for (i = 0; i < n; i++)
     excluded[i] = true;
   for (i = 0; i < nbr_man->k; i++) {
@@ -813,43 +817,28 @@ void nbr_data_lift_subspace(nbr_data_t nbr_man)
     excluded[paired[i]] = false;
   }
 
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-  fq_nmod_mat_init(u, n-2*nbr_man->k, n, nbr_man->GF);
-  u_idx = 0;
-  for (i = 0; i < n; i++)
-    if (excluded[i]) {
-       for (j = 0; j < n; j++)
-	 fq_nmod_set(fq_nmod_mat_entry(u,u_idx,j), fq_nmod_mat_entry(basis_t, i,j), nbr_man->GF);
-       u_idx++;
-    }
-
-#ifdef DEBUG_LEVEL_FULL
-  printf("u = ");
-  fq_nmod_mat_print_pretty(u, nbr_man->GF);
-  printf("\n");
-#endif // DEBUG_LEVEL_FULL
-
   // Convert to coordinates modulo p^2.
-  nmod_mat_init(B, n, n, p*p);
-  
   // Build the coordinate matrix.
   // !! TODO - the mod p is not necessary, good for debugging
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < n; j++) {
-      nmod_mat_entry(B,i,j) = nmod_mat_entry(nbr_man->X,i,j) = nmod_poly_get_coeff_ui(fq_nmod_mat_entry(x,i,j),0) % p;
+      B[i][j] = nmod_mat_entry(nbr_man->X,i,j) = basis[j][pivots[i]] % p;
     }
 
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < n; j++)
-       nmod_mat_entry(B,nbr_man->k+i,j) =
-	 nmod_mat_entry(nbr_man->Z,i,j) = nmod_poly_get_coeff_ui(fq_nmod_mat_entry(z,i,j),0) % p;
+       B[nbr_man->k+i][j] =
+	 nmod_mat_entry(nbr_man->Z,i,j) = basis[j][paired[i]] % p;
 
-  for (i = 0; i < n-2*nbr_man->k; i++)
-    for (j = 0; j < n; j++)
-       nmod_mat_entry(B,2*nbr_man->k+i,j) =
-	 nmod_mat_entry(nbr_man->U,i,j) = nmod_poly_get_coeff_ui(fq_nmod_mat_entry(u,i,j),0) % p;
+  u_idx = 0;
+  for (i = 0; i < n; i++)
+    if (excluded[i]) {
+      for (j = 0; j < n; j++)
+	B[2*nbr_man->k+u_idx][j] =
+	  nmod_mat_entry(nbr_man->U,u_idx,j) = basis[j][i] % p;
+      u_idx++;
+    }
+  assert(u_idx == n-2*nbr_man->k);
 
 #ifdef DEBUG_LEVEL_FULL
   printf("X = ");
@@ -863,31 +852,29 @@ void nbr_data_lift_subspace(nbr_data_t nbr_man)
   // Compute the Gram matrix of the subspace with respect to the spaces
   //  we will perform the following computations upon.
 
-  nmod_mat_init(gram, n, n, p*p);
-  nmod_mat_gram(gram, B, nbr_man->quot_gram, p*p);
+  gram_mod(gram, B, nbr_man->quot_gram, n, mod_pp);
 
   // Lift Z so that it is in a hyperbolic pair with X modulo p^2.
-  nmod_mat_init(Z_new, nbr_man->k, n, p*p);
   for (i = 0; i < nbr_man->k; i++) {
     for (j = 0; j < n; j++)
-      nmod_mat_entry(Z_new,i,j) = nmod_mat_entry(nbr_man->Z,i,j);
+      Z_new[i][j] = nmod_mat_entry(nbr_man->Z,i,j);
     for (j = 0; j < nbr_man->k; j++) {
       delta = (i == j) ? 1 : 0;
       // we split the operation due to signed type issues
-      a = nmod_mat_entry(gram, nbr_man->k-j-1, i + nbr_man->k);
+      a = gram[nbr_man->k-j-1][i + nbr_man->k];
       // a nonnegative value with the same residue mod p*p
       // !!! TODO - we might be able to get rid of that
       a = (a / (p*p) + 1)*p*p-a+delta;
       if (a >= (p*p))
 	a -= p*p;
       for (l = 0; l < n; l++)
-        nmod_mat_entry(Z_new,i,l) += a * nmod_mat_entry(nbr_man->Z,j,l);
+        Z_new[i][l] += a * nmod_mat_entry(nbr_man->Z,j,l);
     }
   }
 
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < n; j++)
-      nmod_mat_entry(nbr_man->Z,i,j) = nmod_mat_entry(Z_new,i,j) % (p*p);
+      nmod_mat_entry(nbr_man->Z,i,j) = Z_new[i][j] % (p*p);
 
 #ifdef DEBUG_LEVEL_FULL
   printf("after setting <X,Z> = 1\n");
@@ -900,46 +887,42 @@ void nbr_data_lift_subspace(nbr_data_t nbr_man)
   // Compute the Gram matrix thusfar.
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < n; j++)
-      nmod_mat_entry(B,nbr_man->k+i,j) = nmod_mat_entry(nbr_man->Z,i,j);
+      B[nbr_man->k+i][j] = nmod_mat_entry(nbr_man->Z,i,j);
 
-  nmod_mat_init(temp, n, n, p*p);
-  nmod_mat_gram(temp, B, nbr_man->quot_gram, p*p);
+  gram_mod(temp, B, nbr_man->quot_gram, n, mod_pp);
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < nbr_man->k; j++)
       // This is beacuse negative % is negative
-      assert((nmod_mat_entry(temp, i, nbr_man->k+j) - ((i+j == nbr_man->k-1) ? 1 : 0)) % (p*p) == 0);	
+      assert((temp[i][nbr_man->k+j] - ((i+j == nbr_man->k-1) ? 1 : 0)) % (p*p) == 0);
 #endif // DEBUG
 
   if (p == 2) {
     for (i = 0; i < nbr_man->k; i++)
       for (j = 0; j < n; j++)
-	nmod_mat_entry(B, nbr_man->k+i,j) = nmod_mat_entry(nbr_man->Z,i,j);
-    nmod_mat_clear(gram);
-    nmod_mat_init(gram, n, n, p*p*p);
-    nmod_mat_gram_fmpz_mat(gram, B, nbr_man->q);
+	B[nbr_man->k+i][j] = nmod_mat_entry(nbr_man->Z,i,j);
+    gram_exact(gram, B, nbr_man->q, n);
   }
   // Lift X so that it is isotropic modulo p^2.
-  nmod_mat_init(X_new, nbr_man->k, n, p*p);
   half = (p*p + 1)/2;
   for (i = 0; i < nbr_man->k; i++) {
     for (l = 0; l < n; l++)
-      nmod_mat_entry(X_new,i,l) = nmod_mat_entry(nbr_man->X,i,l);
-    gram2 = nmod_mat_entry(gram,i,i);
-    gram2 = gram2/2 + (((nmod_mat_entry(gram,i,i) % 2) == 0) ? 0 : half);
+      X_new[i][l] = nmod_mat_entry(nbr_man->X,i,l);
+    gram2 = gram[i][i];
+    gram2 = gram2/2 + (((gram[i][i] % 2) == 0) ? 0 : half);
     for (j = nbr_man->k-1-i; j < nbr_man->k; j++) {
-      scalar = (i+j == nbr_man->k-1) ? gram2 : nmod_mat_entry(gram,i, nbr_man->k-1-j);
+      scalar = (i+j == nbr_man->k-1) ? gram2 : gram[i][nbr_man->k-1-j];
       scalar = (scalar / (p*p) + 1)*p*p-scalar;
       if (scalar >= p*p)
 	scalar -= p*p;
       for (l = 0; l < n; l++)
-	nmod_mat_entry(X_new,i,l) += scalar * nmod_mat_entry(nbr_man->Z, j, l);
+	X_new[i][l] += scalar * nmod_mat_entry(nbr_man->Z, j, l);
     }
   }
 
   // we are reducing to keep the sizes small
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < n; j++)
-      nmod_mat_entry(nbr_man->X,i,j) = nmod_mat_entry(X_new,i,j) % (p*p);
+      nmod_mat_entry(nbr_man->X,i,j) = X_new[i][j] % (p*p);
   
 #ifdef DEBUG_LEVEL_FULL
   printf("after setting <X,X> = 0\n");
@@ -951,37 +934,37 @@ void nbr_data_lift_subspace(nbr_data_t nbr_man)
   // Verify that X is isotropic modulo p^2.
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < n; j++)
-      nmod_mat_entry(B,i,j) = nmod_mat_entry(nbr_man->X,i,j);
+      B[i][j] = nmod_mat_entry(nbr_man->X,i,j);
 
   // The Gram matrix on this basis.
-  nmod_mat_gram(temp,B,nbr_man->quot_gram,p*p);
+  gram_mod(temp, B, nbr_man->quot_gram, n, mod_pp);
 
   // Verify all is well.
   for ( i = 0; i < nbr_man->k; i++)
     for ( j = 0; j < nbr_man->k; j++)
-      assert(nmod_mat_entry(temp,i,j) % (p*p) == 0);
+      assert(temp[i][j] % (p*p) == 0);
 
 #endif // DEBUG
 
   // Lift Z so that it is isotropic modulo p^2.
   for (i = 0; i < nbr_man->k; i++) {
     for (l = 0; l < n; l++)
-      nmod_mat_entry(Z_new, i, l) = nmod_mat_entry(nbr_man->Z, i, l);
+      Z_new[i][l] = nmod_mat_entry(nbr_man->Z, i, l);
     for (j = nbr_man->k-1-i; j < nbr_man->k; j++) {
-      scalar = nmod_mat_entry(gram, nbr_man->k+i, 2*nbr_man->k-1-j);
+      scalar = gram[nbr_man->k+i][2*nbr_man->k-1-j];
       if (i + j == nbr_man->k-1)
 	scalar = (scalar/2) + (((scalar % 2) == 0) ? 0 : half);
       scalar = (scalar / (p*p) + 1)*p*p-scalar;
       if (scalar >= p*p)
 	scalar -= p*p;
       for (l = 0; l < n; l++)
-	nmod_mat_entry(Z_new,i,l) += scalar * nmod_mat_entry(nbr_man->X,j,l);
+	Z_new[i][l] += scalar * nmod_mat_entry(nbr_man->X,j,l);
     }
   }
 
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < n; j++)
-      nmod_mat_entry(nbr_man->Z,i,j) = nmod_mat_entry(Z_new,i,j) % (p*p);
+      nmod_mat_entry(nbr_man->Z,i,j) = Z_new[i][j] % (p*p);
 
 #ifdef DEBUG_LEVEL_FULL
   printf("after setting <Z,Z> = 0\n");
@@ -993,34 +976,34 @@ void nbr_data_lift_subspace(nbr_data_t nbr_man)
   // Verify that Z is isotropic modulo p^2.
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < n; j++)
-      nmod_mat_entry(B,nbr_man->k+i,j) = nmod_mat_entry(nbr_man->Z,i,j);
+      B[nbr_man->k+i][j] = nmod_mat_entry(nbr_man->Z,i,j);
 
   // The Gram matrix on this basis.
-  nmod_mat_gram(temp,B, nbr_man->quot_gram,p*p);
+  gram_mod(temp, B, nbr_man->quot_gram, n, mod_pp);
 
   // Verify all is well.
   for ( i = 0; i < nbr_man->k; i++)
     for ( j = 0; j < nbr_man->k; j++)
-      assert(nmod_mat_entry(temp,nbr_man->k+i,nbr_man->k+j) % (p*p) == 0);
+      assert(temp[nbr_man->k+i][nbr_man->k+j] % (p*p) == 0);
 
 #endif // DEBUG
 
   // The Gram matrix thusfar.
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < n; j++)
-      nmod_mat_entry(B, i, j) = nmod_mat_entry(nbr_man->X,i,j);
+      B[i][j] = nmod_mat_entry(nbr_man->X,i,j);
   
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < n; j++)
-      nmod_mat_entry(B, nbr_man->k + i, j) = nmod_mat_entry(nbr_man->Z,i,j);
+      B[nbr_man->k + i][j] = nmod_mat_entry(nbr_man->Z,i,j);
 
-  nmod_mat_gram(gram,B, nbr_man->quot_gram,p*p);
+  gram_mod(gram, B, nbr_man->quot_gram, n, mod_pp);
 
   // Make U orthogonal to X+Z.
   for (i = 0; i < nbr_man->k; i++)
     for (j = 0; j < n - 2*nbr_man->k; j++) {
       // Clear components corresponding to X.
-      scalar = nmod_mat_entry(gram, 2*nbr_man->k-1-i, 2*nbr_man->k+j);
+      scalar = gram[2*nbr_man->k-1-i][2*nbr_man->k+j];
       scalar = (scalar / (p*p) + 1)*p*p-scalar;
       if (scalar >= p*p)
 	scalar -= p*p;
@@ -1028,7 +1011,7 @@ void nbr_data_lift_subspace(nbr_data_t nbr_man)
 	nmod_mat_entry(nbr_man->U,j,l) += scalar * nmod_mat_entry(nbr_man->X,i,l);
 
       // Clear components corresponding to Z.
-      scalar = nmod_mat_entry(gram, nbr_man->k-1-i, 2*nbr_man->k+j);
+      scalar = gram[nbr_man->k-1-i][2*nbr_man->k+j];
       scalar = (scalar / (p*p) + 1)*p*p-scalar;
       if (scalar >= p*p)
 	scalar -= p*p;
@@ -1051,45 +1034,16 @@ void nbr_data_lift_subspace(nbr_data_t nbr_man)
   // Verify that U is now orthogonal to X+Z.
   for (i = 0; i < n-2*nbr_man->k; i++)
     for (j = 0; j < n; j++)
-      nmod_mat_entry(B,2*nbr_man->k+i,j) = nmod_mat_entry(nbr_man->U,i,j);
+      B[2*nbr_man->k+i][j] = nmod_mat_entry(nbr_man->U,i,j);
 
   // The Gram matrix on this basis.
-  nmod_mat_gram(temp,B, nbr_man->quot_gram,p*p);
+  gram_mod(temp, B, nbr_man->quot_gram, n, mod_pp);
 
   // Verify all is well.
   for ( i = 0; i < 2*nbr_man->k; i++)
     for ( j = 2*nbr_man->k; j < n; j++)
-      assert(nmod_mat_entry(temp,i,j) % (p*p) == 0);
-
-  nmod_mat_clear(temp);
+      assert(temp[i][j] % (p*p) == 0);
 #endif // DEBUG
-
-  nmod_mat_clear(gram);
-  nmod_mat_clear(X_new);
-  nmod_mat_clear(Z_new);  
-  nmod_mat_clear(B);
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-  fq_nmod_mat_clear(u, nbr_man->GF);
-  free(excluded);
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-  fq_nmod_mat_clear(z, nbr_man->GF);
-  free(paired);
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-  fq_nmod_mat_clear(x, nbr_man->GF);
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-  fq_nmod_mat_clear(basis_t, nbr_man->GF);
-#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 11)
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#endif
-  fq_nmod_mat_clear(basis, nbr_man->GF);
 
   return;
 }
