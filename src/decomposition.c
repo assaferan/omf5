@@ -60,6 +60,20 @@ static void row_make_primitive(fmpq_mat_t w)
   fmpz_mat_clear(num);
 }
 
+// wT = w T for a row vector w and T = Tz / dT, with Tz integral: the same as fmpq_mat_mul(wT, w, T), which
+// clears the denominators of the columns of T on each call. wz and prod are 1 x n.
+static void row_mul_cleared(fmpq_mat_t wT, const fmpq_mat_t w, const fmpz_mat_t Tz, const fmpz_t dT,
+			    fmpz_mat_t wz, fmpz_mat_t prod, fmpz_t den)
+{
+  slong i;
+
+  fmpq_mat_get_fmpz_mat_matwise(wz, den, w);
+  fmpz_mat_mul(prod, wz, Tz);
+  fmpz_mul(den, den, dT);
+  for (i = 0; i < fmpz_mat_ncols(prod); i++)
+    fmpq_set_fmpz_frac(fmpq_mat_entry(wT, 0, i), fmpz_mat_entry(prod, 0, i), den);
+}
+
 // For an irreducible factor g of the characteristic polynomial f of T, with g^2 not dividing f: a basis
 // of K = {x : x g(T) = 0}, without computing g(T).
 // K is spanned by w, w T, ..., w T^(deg g - 1) for any nonzero w = v (f/g)(T): x f(T) = 0 for every x,
@@ -79,8 +93,8 @@ static bool decomposition_factor_kernel(fmpq_mat_t ker, const fmpq_poly_t g, con
   slong n, d, i, j, k, tries, rank;
   fmpq_poly_t h, rem;
   fmpq_mat_t w, wT, K;
-  fmpz_mat_t num, KZ, RZ;
-  fmpz_t den, content;
+  fmpz_mat_t num, KZ, RZ, Tz, wz, prod;
+  fmpz_t den, content, dT, den_w;
   fmpq_t coeff;
   bool found;
 
@@ -96,6 +110,13 @@ static bool decomposition_factor_kernel(fmpq_mat_t ker, const fmpq_poly_t g, con
   fmpq_init(coeff);
   fmpq_mat_init(w, 1, n);
   fmpq_mat_init(wT, 1, n);
+  // T = Tz / dT, cleared once for all the products below
+  fmpz_mat_init(Tz, n, n);
+  fmpz_init(dT);
+  fmpq_mat_get_fmpz_mat_matwise(Tz, dT, T);
+  fmpz_mat_init(wz, 1, n);
+  fmpz_mat_init(prod, 1, n);
+  fmpz_init(den_w);
 
   // w = e_j h(T), by Horner on the vector
   found = false;
@@ -103,7 +124,7 @@ static bool decomposition_factor_kernel(fmpq_mat_t ker, const fmpq_poly_t g, con
   for (j = 0; (j < tries) && !found; j++) {
     fmpq_mat_zero(w);
     for (i = fmpq_poly_degree(h); i >= 0; i--) {
-      fmpq_mat_mul(wT, w, T);
+      row_mul_cleared(wT, w, Tz, dT, wz, prod, den_w);
       fmpq_poly_get_coeff_fmpq(coeff, h, i);
       fmpq_add(fmpq_mat_entry(wT, 0, j), fmpq_mat_entry(wT, 0, j), coeff);
       fmpq_mat_swap(w, wT);
@@ -119,7 +140,7 @@ static bool decomposition_factor_kernel(fmpq_mat_t ker, const fmpq_poly_t g, con
       for (i = 0; i < n; i++)
 	fmpq_set(fmpq_mat_entry(K, k, n-1-i), fmpq_mat_entry(w, 0, i));
       if (k + 1 < d) {
-	fmpq_mat_mul(wT, w, T);
+	row_mul_cleared(wT, w, Tz, dT, wz, prod, den_w);
 	fmpq_mat_swap(w, wT);
 	row_make_primitive(w);
       }
@@ -155,6 +176,11 @@ static bool decomposition_factor_kernel(fmpq_mat_t ker, const fmpq_poly_t g, con
     fmpq_mat_clear(K);
   }
 
+  fmpz_clear(den_w);
+  fmpz_mat_clear(prod);
+  fmpz_mat_clear(wz);
+  fmpz_clear(dT);
+  fmpz_mat_clear(Tz);
   fmpq_mat_clear(wT);
   fmpq_mat_clear(w);
   fmpq_clear(coeff);
