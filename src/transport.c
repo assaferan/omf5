@@ -752,12 +752,77 @@ static void line_of_inverse(vector_t l, const isometry_t g, Z64 q)
 // is the Hermite normal form of this span, with its entries in [0, p^3). An isometry g of L[1/q] which is
 // integral at p maps it to the neighbor at g B (its denominator, a power of q, is a unit at p).
 
+// lattice_hnf_mod for m < 2^31, in words: the Bezout coefficients are at most m in absolute value, so
+// the products below are less than 2 m^2 < 2^63 in absolute value
+static void lattice_hnf_mod_word(Z64 H[QF_RANK][QF_RANK], const Z64 B[QF_RANK][QF_RANK], Z64 m)
+{
+  Z64 A[2 * QF_RANK][QF_RANK];
+  int r, c, i, j;
+
+  for (r = 0; r < QF_RANK; r++)
+    for (c = 0; c < QF_RANK; c++) {
+      A[r][c] = B[c][r] % m;
+      if (A[r][c] < 0)
+	A[r][c] += m;
+      A[QF_RANK + r][c] = (r == c) ? m : 0;
+    }
+  for (j = 0; j < QF_RANK; j++) {
+    // gcd of the column j of the rows j, j+1, ... into the row j
+    for (i = j + 1; i < 2 * QF_RANK; i++) {
+      Z64 a = A[j][j], b = A[i][j], g, x, y, ag, bg;
+      if (b == 0)
+	continue;
+      if (a == 0) {
+	for (c = 0; c < QF_RANK; c++) {
+	  Z64 t = A[j][c];
+	  A[j][c] = A[i][c];
+	  A[i][c] = t;
+	}
+	continue;
+      }
+      g = gcdext(a, b, &x, &y);
+      if (g < 0) { g = -g; x = -x; y = -y; }
+      ag = a / g;
+      bg = b / g;
+      for (c = j + 1; c < QF_RANK; c++) {
+	Z64 u = (x * A[j][c] + y * A[i][c]) % m;
+	Z64 v = (ag * A[i][c] - bg * A[j][c]) % m;
+	A[j][c] = (u < 0) ? u + m : u;
+	A[i][c] = (v < 0) ? v + m : v;
+      }
+      // the pivot is g exactly (g divides m, as m is a row of the span)
+      A[j][j] = g;
+      A[i][j] = 0;
+    }
+    if (A[j][j] == 0)
+      A[j][j] = m;
+    // reduce the rows above
+    for (r = 0; r < j; r++) {
+      Z64 t = A[r][j] / A[j][j];
+      if (t != 0)
+	for (c = j; c < QF_RANK; c++) {
+	  Z64 u = (A[r][c] - t * A[j][c]) % m;
+	  A[r][c] = (u < 0) ? u + m : u;
+	}
+      // the entries are in [0, m) and A[j][j] divides m, so A[r][j] is now in [0, A[j][j])
+    }
+  }
+  for (r = 0; r < QF_RANK; r++)
+    for (c = 0; c < QF_RANK; c++)
+      H[r][c] = (c < r) ? 0 : A[r][c];
+}
+
 // the Hermite normal form H (rows, upper triangular, H[r][c] in [0, H[c][c]) for r < c) of the Z-span
 // of the columns of B and of m Z^5
 static void lattice_hnf_mod(Z64 H[QF_RANK][QF_RANK], const Z64 B[QF_RANK][QF_RANK], Z64 m)
 {
   Z64 A[2 * QF_RANK][QF_RANK];
   int r, c, i, j;
+
+  if (m < (((Z64)1) << 31)) {
+    lattice_hnf_mod_word(H, B, m);
+    return;
+  }
 
   for (r = 0; r < QF_RANK; r++)
     for (c = 0; c < QF_RANK; c++) {
@@ -923,10 +988,28 @@ static bool lattice_set_insert(lattice_set_struct* S, const W64* key)
   return true;
 }
 
-// res = S B mod m, for an integral matrix S
+// res = S B mod m, for an integral matrix S and B with entries in [0, m)
 static void mat_mat_mod(Z64 res[QF_RANK][QF_RANK], const square_matrix_t S, const Z64 B[QF_RANK][QF_RANK], Z64 m)
 {
   int r, c, k;
+  // for m < 2^30, the sums of 5 products of entries in [0, m) are below 2^63
+  if (m < (((Z64)1) << 30)) {
+    Z64 Sm[QF_RANK][QF_RANK];
+    for (r = 0; r < QF_RANK; r++)
+      for (k = 0; k < QF_RANK; k++) {
+	Sm[r][k] = S[r][k] % m;
+	if (Sm[r][k] < 0)
+	  Sm[r][k] += m;
+      }
+    for (r = 0; r < QF_RANK; r++)
+      for (c = 0; c < QF_RANK; c++) {
+	Z64 acc = 0;
+	for (k = 0; k < QF_RANK; k++)
+	  acc += Sm[r][k] * B[k][c];
+	res[r][c] = acc % m;
+      }
+    return;
+  }
   for (r = 0; r < QF_RANK; r++)
     for (c = 0; c < QF_RANK; c++) {
       __int128 acc = 0;
