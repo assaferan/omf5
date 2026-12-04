@@ -917,7 +917,7 @@ static void lattice_hnf_mod(Z64 H[QF_RANK][QF_RANK], const Z64 B[QF_RANK][QF_RAN
       Z64 t = A[r][j] / A[j][j];
       if (t != 0)
 	for (c = j; c < QF_RANK; c++)
-	  A[r][c] = (((A[r][c] - t * A[j][c]) % m) + m) % m;
+	  A[r][c] = (Z64)(((((__int128)A[r][c] - (__int128)t * A[j][c]) % m) + m) % m);
       // the entries are in [0, m) and A[j][j] divides m, so A[r][j] is now in [0, A[j][j])
     }
   }
@@ -938,7 +938,7 @@ typedef struct {
   Z64 p;
   Z64 m;         // p^3
   W64 minv;      // floor((2^64 - 1) / m)
-  Z64* inv_p;    // the inverses modulo p, for p < 2^16
+  Z64* inv_p;    // the inverses modulo p, for m < 2^31 (lattice_hnf_local)
 } lattice_set_struct;
 
 static void lattice_set_init(lattice_set_struct* S, Z64 p, W64 min_size)
@@ -948,7 +948,7 @@ static void lattice_set_init(lattice_set_struct* S, Z64 p, W64 min_size)
   S->m = p * p * p;
   S->minv = UINT64_MAX / (W64)(S->m);
   S->inv_p = NULL;
-  if (p < (((Z64)1) << 16)) {
+  if (S->m < (((Z64)1) << 31)) {
     S->inv_p = (Z64*)malloc(p * sizeof(Z64));
     if (S->inv_p == NULL) {
       fprintf(stderr, "Error: out of memory in hecke_col_all_conductors_transport\n");
