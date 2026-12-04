@@ -29,6 +29,8 @@
  *     + gens (square_matrix_t*) - a list of generators
  *     + num_gens (slong)        - number of generators
  *     + order (slong)           - order of group
+ *     + elts (square_matrix_t*) - all its elements, when they are
+ *                                 known (NULL otherwise)
  *
  * Used to hold the data of the automorphism group.
  ************************************************************
@@ -38,6 +40,7 @@ typedef struct {
   square_matrix_t* gens;
   slong num_gens;
   slong order;
+  square_matrix_t* elts;
 } aut_grp_struct;
 
 typedef aut_grp_struct aut_grp_t[1];

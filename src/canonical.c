@@ -46,8 +46,8 @@
    Changing the sign of every vector of a basis does not change its gram matrix, so b_0 is only taken with
    one sign, and the bases found are counted twice.
 
-   The bases giving the least gram matrix are B g for the automorphisms g, so when they are kept the
-   automorphisms are found from them: g = B_0^-1 B_k, for the first of them B_0. */
+   The bases giving the least gram matrix are g B_0 for the automorphisms g and the first of them B_0,
+   so when they are kept the automorphisms are found from them: g = B_k B_0^-1. */
 
 #define N QF_RANK
 #define SEQ_LEN (N * (N + 1) / 2)
