@@ -2757,26 +2757,77 @@ static void weight_hecke_source(fmpq_mat_t* hecke, const genus_t genus, int p, v
   return;
 }
 
-// Sets ev to the eigenvalue of T at the row vector v, v T = ev v, and returns true, if v is an
-// eigenvector of T; returns false otherwise.
-static bool weight_eigenvalue(nf_elem_t ev, const nf_elem_t* v, const fmpq_mat_t T, const nf_t nf)
+// A Hecke matrix T = num / den, its denominator cleared once for the products of weight_eigenvalue.
+typedef struct
 {
-  slong dim, j, k, k0;
+  fmpz_mat_t num;
+  fmpz_t den;
+  bool is_init;
+} weight_cleared_struct;
+
+// sets C from T, unless it is set already
+static void weight_cleared_set(weight_cleared_struct* C, const fmpq_mat_t T)
+{
+  if (C->is_init)
+    return;
+  fmpz_mat_init(C->num, fmpq_mat_nrows(T), fmpq_mat_ncols(T));
+  fmpz_init(C->den);
+  fmpq_mat_get_fmpz_mat_matwise(C->num, C->den, T);
+  C->is_init = true;
+}
+
+static void weight_cleared_clear(weight_cleared_struct* C)
+{
+  if (!C->is_init)
+    return;
+  fmpz_mat_clear(C->num);
+  fmpz_clear(C->den);
+  C->is_init = false;
+}
+
+// Sets ev to the eigenvalue of T = C->num / C->den at the row vector v, v T = ev v, and returns true, if
+// v is an eigenvector of T; returns false otherwise. w = v T is computed as one product of matrices: the
+// row i of V holds the coefficients of x^i of the entries of v, and the column k of V T those of w[k].
+static bool weight_eigenvalue(nf_elem_t ev, const nf_elem_t* v, const weight_cleared_struct* C, const nf_t nf)
+{
+  slong dim, deg, i, k, k0;
   nf_elem_t* w;
   nf_elem_t tmp;
+  fmpq_mat_t V;
+  fmpz_mat_t Vz, VTz;
+  fmpz_t den;
+  fmpq_poly_t pol;
+  fmpq_t x;
   bool is_eigen;
 
-  dim = fmpq_mat_nrows(T);
+  dim = fmpz_mat_nrows(C->num);
+  deg = fmpq_poly_degree(nf->pol);
+  fmpq_poly_init(pol);
+  fmpq_init(x);
+  fmpz_init(den);
+  fmpq_mat_init(V, deg, dim);
+  fmpz_mat_init(Vz, deg, dim);
+  fmpz_mat_init(VTz, deg, dim);
+  for (k = 0; k < dim; k++) {
+    nf_elem_get_fmpq_poly(pol, v[k], nf);
+    for (i = 0; (i < deg) && (i <= fmpq_poly_degree(pol)); i++)
+      fmpq_poly_get_coeff_fmpq(fmpq_mat_entry(V, i, k), pol, i);
+  }
+  // V T = (Vz / den) (C->num / C->den)
+  fmpq_mat_get_fmpz_mat_matwise(Vz, den, V);
+  fmpz_mat_mul(VTz, Vz, C->num);
+  fmpz_mul(den, den, C->den);
+
   w = (nf_elem_t*)malloc((dim > 0 ? dim : 1) * sizeof(nf_elem_t));
   nf_elem_init(tmp, nf);
   for (k = 0; k < dim; k++) {
+    fmpq_poly_zero(pol);
+    for (i = 0; i < deg; i++) {
+      fmpq_set_fmpz_frac(x, fmpz_mat_entry(VTz, i, k), den);
+      fmpq_poly_set_coeff_fmpq(pol, i, x);
+    }
     nf_elem_init(w[k], nf);
-    nf_elem_zero(w[k], nf);
-    for (j = 0; j < dim; j++)
-      if (!fmpq_is_zero(fmpq_mat_entry(T, j, k))) {
-	nf_elem_scalar_mul_fmpq(tmp, v[j], fmpq_mat_entry(T, j, k), nf);
-	nf_elem_add(w[k], w[k], tmp, nf);
-      }
+    nf_elem_set_fmpq_poly(w[k], pol, nf);
   }
   for (k0 = 0; (k0 < dim) && nf_elem_is_zero(v[k0], nf); k0++);
   is_eigen = (k0 < dim);
@@ -2791,6 +2842,12 @@ static bool weight_eigenvalue(nf_elem_t ev, const nf_elem_t* v, const fmpq_mat_t
     nf_elem_clear(w[k], nf);
   free(w);
   nf_elem_clear(tmp, nf);
+  fmpz_mat_clear(VTz);
+  fmpz_mat_clear(Vz);
+  fmpq_mat_clear(V);
+  fmpz_clear(den);
+  fmpq_clear(x);
+  fmpq_poly_clear(pol);
   return is_eigen;
 }
 
@@ -2799,11 +2856,13 @@ static bool weight_eigenvalue(nf_elem_t ev, const nf_elem_t* v, const fmpq_mat_t
 // when it is not defined: when the vector of an old form is not an eigenvector of T, or when T is
 // not an element of the field of the form on its space, so that the number would depend on the
 // vector which was kept.
-static bool weight_form_eigenvalue(nf_elem_t ev, const eigenvalues_t evs, slong i, const fmpq_mat_t T)
+static bool weight_form_eigenvalue(nf_elem_t ev, const eigenvalues_t evs, slong i, const fmpq_mat_t T,
+				   weight_cleared_struct* C)
 {
   if (evs->is_old[i] && !ev_is_scalar_on_old_space(evs, i, T))
     return false;
-  return weight_eigenvalue(ev, (const nf_elem_t*)evs->eigenvecs[i], T, evs->nfs[i]);
+  weight_cleared_set(C, T);
+  return weight_eigenvalue(ev, (const nf_elem_t*)evs->eigenvecs[i], C, evs->nfs[i]);
 }
 
 // At a prime p which divides the discriminant exactly once, the eigenvalue t of T_p (normalized by
@@ -3691,6 +3750,8 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
     // the transposes of the matrices of D at the primes which D2 did not use, for the conductor c
     fmpq_mat_struct* tr;
     bool* has_tr;
+    weight_cleared_struct* cl_l;   // the matrices of D and of the transposes, cleared once
+    weight_cleared_struct* cl_r;
     fmpz* mon0;
     fmpz X0[QF_RANK], Y0[QF_RANK];
     fmpz *xm, *ym;
@@ -3754,6 +3815,8 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
       ev_data[c] = (weight_eval_struct*)malloc((evs[c]->num > 0 ? evs[c]->num : 1) * sizeof(weight_eval_struct));
       tr = (fmpq_mat_struct*)malloc((D->num_primes > 0 ? D->num_primes : 1) * sizeof(fmpq_mat_struct));
       has_tr = (bool*)calloc((D->num_primes > 0 ? D->num_primes : 1), sizeof(bool));
+      cl_l = (weight_cleared_struct*)calloc((D->num_primes > 0 ? D->num_primes : 1), sizeof(weight_cleared_struct));
+      cl_r = (weight_cleared_struct*)calloc((D->num_primes > 0 ? D->num_primes : 1), sizeof(weight_cleared_struct));
       for (i = 0; i < evs[c]->num; i++) {
 	weight_eval_struct* E = &(ev_data[c][i]);
 	E->ok = false;
@@ -3800,8 +3863,10 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
 	      }
 	      Tr = tr + kk;
 	    }
-	    same = weight_eigenvalue(lam_l, (const nf_elem_t*)evs[c]->eigenvecs[i], &(D->hecke[kk][c][0]), nf) &&
-	      weight_eigenvalue(lam_r, (const nf_elem_t*)evs2[c]->eigenvecs[i2], Tr, nf) &&
+	    weight_cleared_set(cl_l + kk, &(D->hecke[kk][c][0]));
+	    weight_cleared_set(cl_r + kk, Tr);
+	    same = weight_eigenvalue(lam_l, (const nf_elem_t*)evs[c]->eigenvecs[i], cl_l + kk, nf) &&
+	      weight_eigenvalue(lam_r, (const nf_elem_t*)evs2[c]->eigenvecs[i2], cl_r + kk, nf) &&
 	      nf_elem_equal(lam_l, lam_r, nf);
 	  }
 	  if (same)
@@ -3852,11 +3917,16 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
 	}
       }
       _fmpq_vec_clear(bphi, (S->dims[c] > 0) ? S->dims[c] : 1);
-      for (kk = 0; kk < D->num_primes; kk++)
+      for (kk = 0; kk < D->num_primes; kk++) {
 	if (has_tr[kk])
 	  fmpq_mat_clear(tr + kk);
+	weight_cleared_clear(cl_l + kk);
+	weight_cleared_clear(cl_r + kk);
+      }
       free(tr);
       free(has_tr);
+      free(cl_l);
+      free(cl_r);
     }
     // the old forms, once the pivots of the new forms of every conductor are chosen
     for (c = 0; c < genus->num_conductors; c++)
@@ -4096,6 +4166,8 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
     for (c = 0; c < genus->num_conductors; c++) {
       // D->hecke[k] is an array of fmpq_mat_t, i.e. of one-element arrays of fmpq_mat_struct
       const fmpq_mat_struct* Tc = (Tp == NULL) ? ((!by_eval) ? &(D->hecke[k][c][0]) : NULL) : Tp + c;
+      weight_cleared_struct Cc;   // Tc, cleared once for the forms of the conductor
+      Cc.is_init = false;
       for (i = 0; i < evs[c]->num; i++) {
 #ifdef OMF5_HAS_EMBEDDINGS
 	weight_eval_struct* E = &(ev_data[c][i]);
@@ -4120,7 +4192,7 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
 	if (by_eval && (ev_data[c][i].st > 0))
 	  has_ev[c][i * nq + n] = (ev_data[c][i].st == 1);
 	else
-	  has_ev[c][i * nq + n] = weight_form_eigenvalue(evals[c][i * nq + n], evs[c], i, Tc);
+	  has_ev[c][i * nq + n] = weight_form_eigenvalue(evals[c][i * nq + n], evs[c], i, Tc, &Cc);
 	if (has_ev[c][i * nq + n] && (n < xnum_ps) && once)
 	  weight_bad_prime_eigenvalue(evals[c][i * nq + n], evs[c]->nfs[i], q, a, genus->conductors[c]);
 	// (at the extra primes for the types, which are not printed, an old form is not typed)
@@ -4128,6 +4200,7 @@ int print_eigenvalues_weight(const genus_t genus, int a, int b, const int* ps, i
 	  fprintf(stderr, "Warning: T_{%d^%d} is not a scalar on the space of the old form %ld of conductor %ld\n",
 		  q, (n < xnum_ps) ? 1 : 2, (long)i, (long)genus->conductors[c]);
       }
+      weight_cleared_clear(&Cc);
     }
     if (Tp != NULL) {
       for (c = 0; c < genus->num_conductors; c++)
