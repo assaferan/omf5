@@ -752,28 +752,45 @@ static void line_of_inverse(vector_t l, const isometry_t g, Z64 q)
 // is the Hermite normal form of this span, with its entries in [0, p^3). An isometry g of L[1/q] which is
 // integral at p maps it to the neighbor at g B (its denominator, a power of q, is a unit at p).
 
+// x mod m for x < 2^62 and minv = floor((2^64 - 1) / m): the quotient x minv / 2^64 is at most 1 less
+// than that of x by m
+static inline W64 lattice_mod(W64 x, W64 m, W64 minv)
+{
+  W64 q = (W64)(((unsigned __int128)x * minv) >> 64);
+  W64 r = x - q * m;
+  return (r >= m) ? r - m : r;
+}
+
 // lattice_hnf_mod for m = p^3 < 2^31, modulo m. The span M of the columns of B and of m Z^5 contains
 // m Z^5, so it is given by its image in (Z/m)^5, a module over the local ring Z/p^3. Over it, the
 // elements of the column j of M with the columns before j zero are p^v Z/p^3, for the least valuation
 // v of an entry of the column j of the rows left: this row r, scaled by a unit, is the row j of the
 // Hermite form, with p^v in the column j. The other rows are cleared in the column j by multiples of
 // it, and p^(3-v) r, which is 0 in the column j, is added to them. The entries and the multipliers are
-// below m, so the products are below m^2 < 2^62.
-static void lattice_hnf_local(Z64 H[QF_RANK][QF_RANK], const Z64 B[QF_RANK][QF_RANK], Z64 p, Z64 m)
+// below m, so the products are below m^2 < 2^62. minv is floor((2^64 - 1) / m), and inv_p, if not
+// NULL, holds the inverses modulo p.
+static void lattice_hnf_local(Z64 H[QF_RANK][QF_RANK], const Z64 B[QF_RANK][QF_RANK], Z64 p, Z64 m,
+			      W64 minv, const Z64* inv_p)
 {
-  Z64 A[QF_RANK][QF_RANK];   // the rows left, zero in the columns before j
-  Z64 pv[4];                 // the powers of p
+  W64 A[QF_RANK][QF_RANK];   // the rows left, zero in the columns before j
+  W64 R[QF_RANK][QF_RANK];   // the rows of the Hermite form
+  W64 pv[4];                 // the powers of p
+  W64 um = (W64)m;
   int num, r, c, i, j, best, v, best_v;
 
   pv[0] = 1;
-  pv[1] = p;
-  pv[2] = p * p;
-  pv[3] = m;
+  pv[1] = (W64)p;
+  pv[2] = (W64)(p * p);
+  pv[3] = um;
   for (r = 0; r < QF_RANK; r++)
     for (c = 0; c < QF_RANK; c++) {
-      A[r][c] = B[c][r] % m;
-      if (A[r][c] < 0)
-	A[r][c] += m;
+      Z64 x = B[c][r];
+      if ((x < 0) || (x >= m)) {
+	x %= m;
+	if (x < 0)
+	  x += m;
+      }
+      A[r][c] = (W64)x;
     }
   num = QF_RANK;
   for (j = 0; j < QF_RANK; j++) {
@@ -781,42 +798,51 @@ static void lattice_hnf_local(Z64 H[QF_RANK][QF_RANK], const Z64 B[QF_RANK][QF_R
     best = -1;
     best_v = 3;
     for (i = 0; (i < num) && (best_v > 0); i++) {
-      Z64 x = A[i][j];
+      W64 x = A[i][j];
       if (x == 0)
 	continue;
-      for (v = 0; (v < 2) && (x % p == 0); v++)
-	x /= p;
+      for (v = 0; (v < 2) && (x % pv[1] == 0); v++)
+	x /= pv[1];
       if (v < best_v) {
 	best_v = v;
 	best = i;
       }
     }
     for (c = 0; c < QF_RANK; c++)
-      H[j][c] = 0;
+      R[j][c] = 0;
     if (best < 0) {
       // the column j is 0 modulo m
-      H[j][j] = m;
+      R[j][j] = um;
       continue;
     }
     // the row j of the Hermite form: the row best divided by the unit A[best][j] / p^v modulo m
     {
-      Z64 u = (Z64)n_invmod((ulong)(A[best][j] / pv[best_v]), (ulong)m);
-      for (c = j; c < QF_RANK; c++)
-	H[j][c] = (u * A[best][c]) % m;
-      H[j][j] = pv[best_v];
+      W64 u = A[best][j] / pv[best_v], w;
+      if (inv_p != NULL) {
+	// the inverse modulo p, lifted to p^4 by two Newton steps w <- w (2 - u w)
+	w = (W64)inv_p[u % pv[1]];
+	w = lattice_mod(w * lattice_mod(2 + um - lattice_mod(u * w, um, minv), um, minv), um, minv);
+	w = lattice_mod(w * lattice_mod(2 + um - lattice_mod(u * w, um, minv), um, minv), um, minv);
+	u = w;
+      }
+      else
+	u = n_invmod(u, um);
+      for (c = j + 1; c < QF_RANK; c++)
+	R[j][c] = lattice_mod(u * A[best][c], um, minv);
+      R[j][j] = pv[best_v];
     }
-    // the row best is replaced by p^(3-v) H[j], and the other rows are cleared in the column j
+    // the row best is replaced by p^(3-v) R[j], and the other rows are cleared in the column j
+    // (A[i][c] - t R[j][c] is A[i][c] + t (m - R[j][c]) modulo m)
     for (c = j; c < QF_RANK; c++)
-      A[best][c] = (pv[3 - best_v] * H[j][c]) % m;
+      A[best][c] = lattice_mod(pv[3 - best_v] * R[j][c], um, minv);
     for (i = 0; i < num; i++) {
-      Z64 t;
+      W64 t;
       if ((i == best) || (A[i][j] == 0))
 	continue;
       t = A[i][j] / pv[best_v];
-      for (c = j; c < QF_RANK; c++) {
-	Z64 y = (A[i][c] - t * H[j][c]) % m;
-	A[i][c] = (y < 0) ? y + m : y;
-      }
+      A[i][j] = 0;
+      for (c = j + 1; c < QF_RANK; c++)
+	A[i][c] = lattice_mod(A[i][c] + t * (um - R[j][c]), um, minv);
     }
     // drop the rows which are 0
     for (i = 0; i < num; ) {
@@ -833,14 +859,17 @@ static void lattice_hnf_local(Z64 H[QF_RANK][QF_RANK], const Z64 B[QF_RANK][QF_R
   // reduce the rows above each pivot
   for (j = 1; j < QF_RANK; j++)
     for (r = 0; r < j; r++) {
-      Z64 t = H[r][j] / H[j][j];
-      if (t != 0)
-	for (c = j; c < QF_RANK; c++) {
-	  Z64 y = (H[r][c] - t * H[j][c]) % m;
-	  H[r][c] = (y < 0) ? y + m : y;
-	}
-      // the entries are in [0, m) and H[j][j] divides m, so H[r][j] is now in [0, H[j][j])
+      W64 t = R[r][j] / R[j][j];
+      if (t != 0) {
+	R[r][j] -= t * R[j][j];
+	for (c = j + 1; c < QF_RANK; c++)
+	  R[r][c] = lattice_mod(R[r][c] + t * (um - R[j][c]), um, minv);
+      }
+      // R[j][j] divides m, so R[r][j] is now in [0, R[j][j])
     }
+  for (r = 0; r < QF_RANK; r++)
+    for (c = 0; c < QF_RANK; c++)
+      H[r][c] = (Z64)R[r][c];
 }
 
 // the Hermite normal form H (rows, upper triangular, H[r][c] in [0, H[c][c]) for r < c) of the Z-span
@@ -908,6 +937,8 @@ typedef struct {
   int bits;      // the bits of an entry
   Z64 p;
   Z64 m;         // p^3
+  W64 minv;      // floor((2^64 - 1) / m)
+  Z64* inv_p;    // the inverses modulo p, for p < 2^16
 } lattice_set_struct;
 
 static void lattice_set_init(lattice_set_struct* S, Z64 p, W64 min_size)
@@ -915,6 +946,18 @@ static void lattice_set_init(lattice_set_struct* S, Z64 p, W64 min_size)
   W64 cap = 16, i;
   S->p = p;
   S->m = p * p * p;
+  S->minv = UINT64_MAX / (W64)(S->m);
+  S->inv_p = NULL;
+  if (p < (((Z64)1) << 16)) {
+    S->inv_p = (Z64*)malloc(p * sizeof(Z64));
+    if (S->inv_p == NULL) {
+      fprintf(stderr, "Error: out of memory in hecke_col_all_conductors_transport\n");
+      exit(EXIT_FAILURE);
+    }
+    S->inv_p[0] = 0;
+    for (i = 1; i < (W64)p; i++)
+      S->inv_p[i] = (Z64)n_invmod((ulong)i, (ulong)p);
+  }
   for (S->bits = 1; (((Z64)1) << S->bits) <= S->m; S->bits++);
   S->nw = (15 * S->bits + 63) / 64;
   assert(S->nw <= LATTICE_KEY_WORDS);
@@ -934,6 +977,7 @@ static void lattice_set_init(lattice_set_struct* S, Z64 p, W64 min_size)
 
 static void lattice_set_clear(lattice_set_struct* S)
 {
+  free(S->inv_p);
   free(S->keys);
   free(S->used);
 }
@@ -945,19 +989,20 @@ static void lattice_key(W64 key[LATTICE_KEY_WORDS], const lattice_set_struct* S,
   int r, c, w, pos;
 
   if (S->m < (((Z64)1) << 31))
-    lattice_hnf_local(H, B, S->p, S->m);
+    lattice_hnf_local(H, B, S->p, S->m, S->minv, S->inv_p);
   else
     lattice_hnf_mod(H, B, S->m);
   for (w = 0; w < S->nw; w++)
     key[w] = 0;
+  // the entries are below 2^bits, and bits < 64; an entry starting at the bit pos of a word continues
+  // in the next word when pos + bits > 64
   pos = 0;
   for (r = 0; r < QF_RANK; r++)
-    for (c = r; c < QF_RANK; c++) {
+    for (c = r; c < QF_RANK; c++, pos += S->bits) {
       W64 x = (W64)H[r][c];
-      int b;
-      for (b = 0; b < S->bits; b++, pos++)
-	if ((x >> b) & 1)
-	  key[pos >> 6] |= ((W64)1) << (pos & 63);
+      key[pos >> 6] |= x << (pos & 63);
+      if ((pos & 63) + S->bits > 64)
+	key[(pos >> 6) + 1] |= x >> (64 - (pos & 63));
     }
 }
 
