@@ -1254,6 +1254,58 @@ void nbr_data_get_next_neighbor(nbr_data_t nbr_man)
   return;
 }
 
+/* fmpz_quad_transform in words, for a gram matrix and an isometry of rank 5 with entries below 2^31 in
+   absolute value: the products are then below 2^127. Returns false, with new_gram not set, when it does
+   not apply or an entry of the result does not fit in a word. */
+static bool fmpz_quad_transform_word(fmpz_mat_t new_gram, const fmpz_mat_t gram, const fmpz_mat_t isom, slong scale)
+{
+  slong g[QF_RANK][QF_RANK], s[QF_RANK][QF_RANK], res[QF_RANK][QF_RANK];
+  __int128 sg[QF_RANK][QF_RANK], t;
+  slong i, j, k, x;
+  const slong bound = ((slong)1) << 31;
+
+  if ((fmpz_mat_nrows(gram) != QF_RANK) || (fmpz_mat_ncols(gram) != QF_RANK) ||
+      (fmpz_mat_nrows(isom) != QF_RANK) || (fmpz_mat_ncols(isom) != QF_RANK) || (scale == 0))
+    return false;
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      if (!fmpz_fits_si(fmpz_mat_entry(gram, i, j)) || !fmpz_fits_si(fmpz_mat_entry(isom, i, j)))
+	return false;
+      g[i][j] = fmpz_get_si(fmpz_mat_entry(gram, i, j));
+      s[i][j] = fmpz_get_si(fmpz_mat_entry(isom, i, j));
+      if ((g[i][j] >= bound) || (g[i][j] <= -bound) || (s[i][j] >= bound) || (s[i][j] <= -bound))
+	return false;
+    }
+  // isom^t gram, with entries below 5 * 2^62
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      t = 0;
+      for (k = 0; k < QF_RANK; k++)
+	t += (__int128)s[k][i] * g[k][j];
+      sg[i][j] = t;
+    }
+  // (isom^t gram) isom / scale^2, from sums below 25 * 2^93
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++) {
+      t = 0;
+      for (k = 0; k < QF_RANK; k++)
+	t += sg[i][k] * s[k][j];
+      // the division is exact, as in fmpz_mat_scalar_divexact_si; otherwise the big integers decide
+      if (t % ((__int128)scale * scale) != 0)
+	return false;
+      t /= (__int128)scale * scale;
+      if ((t > (__int128)WORD_MAX) || (t < (__int128)WORD_MIN))
+	return false;
+      x = (slong)t;
+      res[i][j] = x;
+    }
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++)
+      fmpz_set_si(fmpz_mat_entry(new_gram, i, j), res[i][j]);
+
+  return true;
+}
+
 void fmpz_quad_transform(fmpz_mat_t new_gram, const fmpz_mat_t gram, const fmpz_mat_t isom, slong scale)
 {
   fmpz_mat_t isom_gram, isom_t;
@@ -1261,6 +1313,24 @@ void fmpz_quad_transform(fmpz_mat_t new_gram, const fmpz_mat_t gram, const fmpz_
 
   n = fmpz_mat_nrows(gram);
   assert(n == fmpz_mat_ncols(gram));
+
+  if (fmpz_quad_transform_word(new_gram, gram, isom, scale)) {
+#ifdef DEBUG
+    fmpz_mat_t check;
+    fmpz_mat_init(check, n, n);
+    fmpz_mat_init(isom_gram, n, n);
+    fmpz_mat_init(isom_t, n, n);
+    fmpz_mat_transpose(isom_t, isom);
+    fmpz_mat_mul(isom_gram, isom_t, gram);
+    fmpz_mat_mul(check, isom_gram, isom);
+    fmpz_mat_scalar_divexact_si(check, check, scale*scale);
+    assert(fmpz_mat_equal(check, new_gram));
+    fmpz_mat_clear(check);
+    fmpz_mat_clear(isom_gram);
+    fmpz_mat_clear(isom_t);
+#endif // DEBUG
+    return;
+  }
   
   fmpz_mat_init(isom_gram, n, n);
   fmpz_mat_init(isom_t, n, n);
@@ -1374,12 +1444,174 @@ static inline bool z128_get_si(slong* r, __int128 x)
   return true;
 }
 
+/* gcd(x, y) and *s with s x = gcd(x, y) mod y and 0 <= s < y, for 0 <= x < y < 2^62, as fmpz_gcdinv finds
+   them for such words: when x = 0 they are y and 0, and otherwise s comes from Euclid's algorithm (the
+   quotients of n_gcdinv are those of Euclid's algorithm), moved into [0, y). */
+static inline slong word_gcdinv(slong* s, slong x, slong y)
+{
+  slong v1, v2, t, r, q;
+
+  if (x == 0) {
+    *s = 0;
+    return y;
+  }
+  v1 = 0;
+  v2 = 1;
+  r = x;
+  x = y;
+  while (r != 0) {
+    q = x / r;
+    t = x - q * r;
+    x = r;
+    r = t;
+    t = v2;
+    v2 = v1 - q * v2;
+    v1 = t;
+  }
+  if (v1 < 0)
+    v1 += y;
+  *s = v1;
+
+  return x;
+}
+
+/* fmpz_xgcd for words of absolute value below 2^62, with the same result: g = gcd(f, g) >= 0 and
+   *a f + *b g = g. Returns false when it does not apply. */
+static inline bool word_xgcd(slong* d, slong* a, slong* b, slong f, slong g)
+{
+  slong f1, g1, t;
+  __int128 u;
+
+  if ((f >= ((slong)1 << 62)) || (f <= -((slong)1 << 62)) || (g >= ((slong)1 << 62)) || (g <= -((slong)1 << 62)))
+    return false;
+  if (f == 0) {
+    *d = (g < 0) ? -g : g;
+    *a = 0;
+    *b = (g > 0) - (g < 0);
+    return true;
+  }
+  f1 = (f < 0) ? -f : f;
+  g1 = (g < 0) ? -g : g;
+  if (f1 == g1) {
+    *d = f1;
+    *a = (f > 0) ? 1 : -1;
+    *b = 0;
+    return true;
+  }
+  if (f1 < g1) {
+    *d = word_gcdinv(a, f1, g1);
+    u = ((__int128)(*d) - (__int128)(*a) * f1) / g1;
+    *b = (slong)u;
+  }
+  else {
+    *d = word_gcdinv(&t, g1, f1);
+    *b = t;
+    u = ((__int128)(*d) - (__int128)t * g1) / f1;
+    *a = (slong)u;
+  }
+  if (f < 0)
+    *a = -*a;
+  if (g < 0)
+    *b = -*b;
+
+  return true;
+}
+
+// r = x u + y v in a word, returning false when it overflows
+static inline bool word_mul2_add(slong* r, slong x, slong u, slong y, slong v)
+{
+  slong t1, t2;
+
+  return !__builtin_mul_overflow(x, u, &t1) && !__builtin_mul_overflow(y, v, &t2) && !__builtin_add_overflow(t1, t2, r);
+}
+
+// r = r - x u in a word, returning false when it overflows
+static inline bool word_submul(slong* r, slong x, slong u)
+{
+  slong t;
+
+  return !__builtin_mul_overflow(x, u, &t) && !__builtin_sub_overflow(*r, t, r);
+}
+
+/* The steps of fmpz_mat_hermite_form_fmpz on the rows s of words, with every product in a word and the
+   Bezout coefficients of word_xgcd, so that the result is the same. A row operation whose multiplier is
+   0 changes nothing, and is skipped. Returns false when a product does not fit in a word, or a pivot is 0,
+   leaving h unspecified. */
+static bool hermite_form_small(slong h[QF_RANK][QF_RANK], slong s[QF_RANK][QF_RANK], slong d)
+{
+  slong b_primes[QF_RANK], g_h_prime[QF_RANK];
+  slong row, pivot, col, j, a, b, x, y, g, q_a, q_b, scalar, q;
+  const slong n = QF_RANK;
+
+  for (row = 0; row < n; row++)
+    for (col = 0; col < n; col++)
+      h[row][col] = (row == col) ? d : 0;
+
+  for (row = 0; row < n; row++) {
+    for (col = 0; col < n; col++)
+      b_primes[col] = s[row][col];
+    // Here we compute the HNF of H and this row and store it in H
+    for (pivot = 0; pivot < n; pivot++) {
+      a = h[pivot][pivot];
+      b = b_primes[pivot];
+      if (!word_xgcd(&g, &x, &y, a, b) || (g <= 0))
+	return false;
+      // g > 0 divides a and b, so the divisions are exact
+      q_a = a / g;
+      q_b = b / g;
+      if ((x != 1) || (y != 0)) {
+	for (col = 0; col < n; col++)
+	  if (!word_mul2_add(&g_h_prime[col], x, h[pivot][col], y, b_primes[col]))
+	    return false;
+      }
+      else
+	for (col = 0; col < n; col++)
+	  g_h_prime[col] = h[pivot][col];
+      if ((q_a != 1) || (q_b != 0)) {
+	for (col = 0; col < n; col++)
+	  // |q_b| <= |b| < 2^62, so -q_b fits
+	  if (!word_mul2_add(&b_primes[col], q_a, b_primes[col], -q_b, h[pivot][col]))
+	    return false;
+      }
+      for (j = pivot; j < n; j++) {
+	if (h[j][j] == 0)
+	  return false;
+	// truncated as fmpz_tdiv_q; it overflows only for WORD_MIN / -1
+	if ((b_primes[j] == WORD_MIN) && (h[j][j] == -1))
+	  return false;
+	scalar = b_primes[j] / h[j][j];
+	if (scalar == 0)
+	  continue;
+	for (col = 0; col < n; col++)
+	  if (!word_submul(&b_primes[col], scalar, h[j][col]))
+	    return false;
+      }
+      for (col = 0; col < n; col++)
+	h[pivot][col] = g_h_prime[col];
+    }
+    for (pivot = n-1; pivot > 0; pivot--) {
+      for (col = pivot; col < n; col++) {
+	if ((h[col][col] == 0) || ((h[pivot-1][col] == WORD_MIN) && (h[col][col] == -1)))
+	  return false;
+	q = h[pivot-1][col] / h[col][col];
+	if (q == 0)
+	  continue;
+	for (j = col; j < n; j++)
+	  if (!word_submul(&h[pivot-1][j], q, h[col][j]))
+	    return false;
+      }
+    }
+  }
+
+  return true;
+}
+
 /* fmpz_mat_hermite_form_fmpz with the entries in words: the same steps, with the products in 128
    bits, and fmpz_xgcd for the Bezout coefficients, so that the result is the same. Returns false,
    with H not set, when an entry does not fit in a word or a pivot is 0. */
 static bool fmpz_mat_hermite_form_word(fmpz_mat_t H, const fmpz_mat_t s, slong d)
 {
-  slong h[QF_RANK][QF_RANK], b_primes[QF_RANK], g_h_prime[QF_RANK];
+  slong h[QF_RANK][QF_RANK], s_w[QF_RANK][QF_RANK], b_primes[QF_RANK], g_h_prime[QF_RANK];
   slong row, pivot, col, j, n, a, b, x, y, g, q_a, q_b, scalar, q;
   fmpz_t a_z, b_z, x_z, y_z, g_z;
   bool ok;
@@ -1391,6 +1623,17 @@ static bool fmpz_mat_hermite_form_word(fmpz_mat_t H, const fmpz_mat_t s, slong d
     for (col = 0; col < n; col++)
       if (!fmpz_fits_si(fmpz_mat_entry(s, row, col)))
 	return false;
+
+  // first with the products in words
+  for (row = 0; row < n; row++)
+    for (col = 0; col < n; col++)
+      s_w[row][col] = fmpz_get_si(fmpz_mat_entry(s, row, col));
+  if (hermite_form_small(h, s_w, d)) {
+    for (row = 0; row < n; row++)
+      for (col = 0; col < n; col++)
+	fmpz_set_si(fmpz_mat_entry(H, row, col), h[row][col]);
+    return true;
+  }
 
   fmpz_init(a_z);
   fmpz_init(b_z);
