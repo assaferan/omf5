@@ -576,8 +576,9 @@ static void canon_last(canon_t* c, const Z64* cof, int len)
 
 static void canon_dfs(canon_t* c, int i, int len, const Z64 P[N][N], int start)
 {
-  Z64 pv[N], Pn[N][N], target;
+  Z64 pv[N], Pn[N][N], target, dots[N];
   int a, b, j, s, found;
+  bool have_pn;
 
   if (i == N-1) {
     canon_last(c, P[0], len);
@@ -606,20 +607,28 @@ static void canon_dfs(canon_t* c, int i, int len, const Z64 P[N][N], int start)
     canon_proj(pv, P, N-i, c->vecs[a].v);
     if (!canon_is_primitive(pv, N-i))
       continue;
-    if (!canon_proj_next(Pn, P, N-i, pv)) {
-      c->overflow = true;
-      return;
-    }
+    // the products B(b_b, v) of the earlier vectors with v; with the sign s of v they are s times these
+    for (b = 0; b < i; b++)
+      dots[b] = canon_dot(c->basis[b], c->vecs[a].qv);
+    // the next projection is found once a sign of v is not already worse than the best basis
+    have_pn = false;
     for (s = 1; s >= ((i == 0) ? 1 : -1); s -= 2) {
+      c->seq[len] = target;
+      for (b = 0; b < i; b++)
+	c->seq[len + 1 + b] = s * dots[b];
+      if (c->have_best && (canon_seq_cmp(c->seq, c->best, len + 1 + i) > 0))
+	continue;
+      if (!have_pn) {
+	if (!canon_proj_next(Pn, P, N-i, pv)) {
+	  c->overflow = true;
+	  return;
+	}
+	have_pn = true;
+      }
       for (j = 0; j < N; j++) {
 	c->basis[i][j] = s * c->vecs[a].v[j];
 	c->qb[i][j] = s * c->vecs[a].qv[j];
       }
-      c->seq[len] = target;
-      for (b = 0; b < i; b++)
-	c->seq[len + 1 + b] = canon_dot(c->basis[b], c->qb[i]);
-      if (c->have_best && (canon_seq_cmp(c->seq, c->best, len + 1 + i) > 0))
-	continue;
       canon_dfs(c, i+1, len + 1 + i, Pn, found);
     }
   }
