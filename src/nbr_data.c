@@ -1231,15 +1231,45 @@ static bool quad_transform_small(slong res[QF_RANK][QF_RANK], const slong g[QF_R
 {
   slong out[QF_RANK][QF_RANK];
   __int128 sg[QF_RANK][QF_RANK], t;
-  slong i, j, k;
+  slong i, j, k, max_g, max_s;
   const slong bound = ((slong)1) << 31;
 
   if (scale == 0)
     return false;
+  max_g = max_s = 0;
   for (i = 0; i < QF_RANK; i++)
-    for (j = 0; j < QF_RANK; j++)
+    for (j = 0; j < QF_RANK; j++) {
       if ((g[i][j] >= bound) || (g[i][j] <= -bound) || (s[i][j] >= bound) || (s[i][j] <= -bound))
 	return false;
+      if ((g[i][j] > max_g) || (-g[i][j] > max_g))
+	max_g = (g[i][j] < 0) ? -g[i][j] : g[i][j];
+      if ((s[i][j] > max_s) || (-s[i][j] > max_s))
+	max_s = (s[i][j] < 0) ? -s[i][j] : s[i][j];
+    }
+  // the same in words when the sums 25 max_s^2 max_g of the second product, and scale^2, are below 2^62
+  if (((__int128)25 * max_s * max_s * max_g < ((__int128)1 << 62)) && ((__int128)scale * scale < ((__int128)1 << 62))) {
+    slong sg64[QF_RANK][QF_RANK], t64, sc2 = scale * scale;
+    for (i = 0; i < QF_RANK; i++)
+      for (j = 0; j < QF_RANK; j++) {
+	t64 = 0;
+	for (k = 0; k < QF_RANK; k++)
+	  t64 += s[k][i] * g[k][j];
+	sg64[i][j] = t64;
+      }
+    for (i = 0; i < QF_RANK; i++)
+      for (j = 0; j < QF_RANK; j++) {
+	t64 = 0;
+	for (k = 0; k < QF_RANK; k++)
+	  t64 += sg64[i][k] * s[k][j];
+	if (t64 % sc2 != 0)
+	  return false;
+	out[i][j] = t64 / sc2;
+      }
+    for (i = 0; i < QF_RANK; i++)
+      for (j = 0; j < QF_RANK; j++)
+	res[i][j] = out[i][j];
+    return true;
+  }
   // s^t g, with entries below 5 * 2^62
   for (i = 0; i < QF_RANK; i++)
     for (j = 0; j < QF_RANK; j++) {
@@ -1487,16 +1517,25 @@ static inline bool word_xgcd(slong* d, slong* a, slong* b, slong f, slong g)
     *b = 0;
     return true;
   }
+  // the cofactor (d - s x) / y, exact, in a word when s x fits (d and s x are then in [0, 2^63))
   if (f1 < g1) {
     *d = word_gcdinv(a, f1, g1);
-    u = ((__int128)(*d) - (__int128)(*a) * f1) / g1;
-    *b = (slong)u;
+    if (!__builtin_mul_overflow(*a, f1, &t))
+      *b = (*d - t) / g1;
+    else {
+      u = ((__int128)(*d) - (__int128)(*a) * f1) / g1;
+      *b = (slong)u;
+    }
   }
   else {
     *d = word_gcdinv(&t, g1, f1);
     *b = t;
-    u = ((__int128)(*d) - (__int128)t * g1) / f1;
-    *a = (slong)u;
+    if (!__builtin_mul_overflow(t, g1, &t))
+      *a = (*d - t) / f1;
+    else {
+      u = ((__int128)(*d) - (__int128)(*b) * g1) / f1;
+      *a = (slong)u;
+    }
   }
   if (f < 0)
     *a = -*a;
