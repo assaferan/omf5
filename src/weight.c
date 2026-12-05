@@ -1181,7 +1181,7 @@ static void weight_sums_orbits(fmpq_mat_t** acc, const genus_t genus, const weig
 	}
       }
       if ((vec_cmp >= 0) && nbr_process_build_nb_and_isom(nbr, s_nbr, nbr_man)) {
-	i = hash_table_index_and_isom(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
+	i = hash_table_index_and_isom_pair(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
 	assert((0 <= i) && (i < genus->genus_reps->num_stored));
 	isometry_muleq_left(s_nbr, genus->isoms[j]);
 	isometry_muleq_right(s_nbr, hash_isom);
@@ -1793,7 +1793,7 @@ static void weight_moments(weight_mom_struct*** mom, const genus_t genus, const 
     while (!nbr_data_has_ended(nd)) {
       nbr_data_build_neighbor_square(nbr, nbr_isom, nd);
       isometry_init_set_square_matrix(s_nbr, nbr_isom, p);
-      i = hash_table_index_and_isom(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
+      i = hash_table_index_and_isom_pair(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
       isometry_muleq_left(s_nbr, genus->isoms[j]);
       isometry_muleq_right(s_nbr, hash_isom);
       isometry_inv(s_inv, genus->isoms[i]);
@@ -1879,7 +1879,7 @@ static void weight_moments(weight_mom_struct*** mom, const genus_t genus, const 
 	if ((vec_cmp >= 0) && nbr_process_build_nb_and_isom(nbr, s_nbr, nbr_man)) {
 	  W64 bits_s;
 	  int sign_s;
-	  i = hash_table_index_and_isom(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
+	  i = hash_table_index_and_isom_pair(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
 	  isometry_muleq_left(s_nbr, genus->isoms[j]);
 	  isometry_muleq_right(s_nbr, hash_isom);
 	  isometry_inv(t, genus->isoms[i]);
@@ -2553,7 +2553,7 @@ static void hecke_weight_rho_classes(fmpq_mat_struct* T, const genus_t genus, co
       // process_isotropic_vector_nbr_data_all_conductors
       nbr_data_build_neighbor_square(nbr, nbr_isom, nbr_man);
       isometry_init_set_square_matrix(s_nbr, nbr_isom, p);
-      i = hash_table_index_and_isom(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
+      i = hash_table_index_and_isom_pair(genus->genus_reps, nbr, hash_isom, &theta_time, &isom_time, &num_isom);
       assert((0 <= i) && (i < h));
       isometry_muleq_left(s_nbr, genus->isoms[j]);
       isometry_muleq_right(s_nbr, hash_isom);
