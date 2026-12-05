@@ -101,7 +101,7 @@ which runs the same examples and checks their traces, types, errors and Hecke ma
 The executable is src/omf5.
 It runs with command-line arguments as follows
 
-src/omf5 [-tests] [-quad=Q] [-format=f] [-prec=L] [-hecke] [-row] [-p=p] [-square] [-genus=g] [-isom] [-disc=d] [-cond=c] [-nonlifts] [-idxs=form_idxs] [-noreduce] [-transport[=M]] [-weight=a[,b]] [-embeddings[=D[,B]]] [-combo=q1,...,qk]
+src/omf5 [-tests] [-quad=Q] [-format=f] [-prec=L] [-hecke] [-row] [-p=p] [-square] [-genus=g] [-isom] [-write-isom=FILE] [-disc=d] [-cond=c] [-nonlifts] [-idxs=form_idxs] [-noreduce] [-transport[=M]] [-weight=a[,b]] [-embeddings[=D[,B]]] [-combo=q1,...,qk]
 
 where the  arguments are:
 
@@ -198,7 +198,12 @@ The eigenvalue at a prime p which divides the discriminant exactly once is print
 
 The eigenvalue of T_{p^2} at a prime p dividing the discriminant is printed as it is. The lattice has no p^2-neighbors when the quotient of the lattice modulo p by its radical has no totally isotropic plane, and T_{p^2} is then 0. This is so when the radical is not a line, and it can be so when p divides the discriminant exactly once. When p^2 divides the discriminant and the radical modulo p is a line, the factor at p of the L-function of a form of type G was 1 - T_p x + (p^3 + p T_{p^2} / 2) x^2 in every example checked against the functional equation. In the notation of Roberts and Schmidt for the paramodular group, T_p is lambda and T_{p^2} / 2 is mu. A guess for the factor of a form which is new at p when the radical is a hyperbolic plane, and what supports it, is in doc/euler-factors-bad-primes.md.
 
-If the flag -isom is supplied in addition to -genus=g, read from the genus file, in addition to the list of genera, a list of fixed isometries (over QQ) between the different lattices in the genus.
+If the flag -isom is supplied in addition to -genus=g, read from the genus file, in addition to the list of genera, a list of fixed isometries (over QQ) between the different lattices in the genus. It may be used with -weight: the weight is then carried to the classes by these isometries.
+
+If the flag -write-isom=FILE is supplied with -genus=g, the program writes all the genera of the genus file g to FILE in the format of -isom, and computes nothing else: each lattice is written in the basis the program uses (reduced, unless -noreduce is supplied), with the isometry to it from the first lattice of its genus that the program finds. FILE is replaced only when it is complete. A run with FILE and -isom gives the same output as the same run with g and without -isom, and does not search the genus again for these isometries. This holds as stated when FILE was written without -noreduce, whether or not the run from FILE has -noreduce; when FILE was written with -noreduce, a run with FILE, -isom and -noreduce gives the output of the run with g and -noreduce. It may be used with -weight. The isometries also stay those of FILE when a later version of the program would find others. For example
+
+> src/omf5 -genus=qf5.txt -write-isom=qf5isom.txt
+> src/omf5 -genus=qf5isom.txt -isom -disc=997 -p=2 -hecke
 
 The genus file is a list of genera, and the genus read is the one at index d, counting from 0. A genus is a list of lattices, and may be an empty list if d is not 0. Each lattice is a list of 15 integers in the format 'GG', as in this file with a genus of two lattices at index 1
 

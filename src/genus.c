@@ -29,6 +29,7 @@
 
 // Self dependencies
 
+#include "arith.h"
 #include "aut_grp.h"
 #include "canonical.h"
 #include "genus.h"
@@ -1102,6 +1103,54 @@ void genus_init_file(genus_t genus, const char* genus_fname, size_t disc, bool w
   
   free(genus_reps);
   free(isoms);
+  return;
+}
+
+/* Write the classes of the genus as the genus of a genus file for -isom: a list of [gram matrix, isometry],
+   with the gram matrices of the classes as the genus keeps them and the isometries from the first one which it
+   uses, so that the genus read back from it with -isom has the same classes and isometries. */
+void genus_fprint_isom(FILE* f, const genus_t genus)
+{
+  slong i, r, c;
+  Z64 num, den, g, x, y;
+
+  fprintf(f, "[");
+  for (i = 0; i < genus->genus_reps->num_stored; i++) {
+    fprintf(f, "%s[[", (i > 0) ? "," : "");
+    for (r = 0; r < QF_RANK; r++) {
+      fprintf(f, "%s[", (r > 0) ? "," : "");
+      for (c = 0; c < QF_RANK; c++)
+	fprintf(f, "%s%" PRId64, (c > 0) ? "," : "", genus->genus_reps->keys[i][r][c]);
+      fprintf(f, "]");
+    }
+    fprintf(f, "],[");
+    for (r = 0; r < QF_RANK; r++) {
+      fprintf(f, "%s[", (r > 0) ? "," : "");
+      for (c = 0; c < QF_RANK; c++) {
+	num = genus->isoms[i]->s[r][c];
+	den = genus->isoms[i]->denom;
+	if (den < 0) {
+	  num = -num;
+	  den = -den;
+	}
+	g = gcdext(num, den, &x, &y);
+	if (g < 0)
+	  g = -g;
+	if (g > 1) {
+	  num /= g;
+	  den /= g;
+	}
+	if (den == 1)
+	  fprintf(f, "%s%" PRId64, (c > 0) ? "," : "", num);
+	else
+	  fprintf(f, "%s%" PRId64 "/%" PRId64, (c > 0) ? "," : "", num, den);
+      }
+      fprintf(f, "]");
+    }
+    fprintf(f, "]]");
+  }
+  fprintf(f, "]");
+
   return;
 }
 

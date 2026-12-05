@@ -15,6 +15,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 
 // Required packages dependencies
 
@@ -135,6 +136,7 @@ int main(int argc, char* argv[])
   STATUS test_res;
   char* input_type;
   char* genus_fname;
+  char* write_isom_fname;
   int max_args;
   bool do_tests, is_valid, is_prec, is_format, is_p, is_c, is_genus, is_disc, is_idxs;
   bool has_quad, has_format, has_prec, has_p, has_hecke, has_c;
@@ -158,6 +160,7 @@ int main(int argc, char* argv[])
   idxs = NULL;
   input_type = NULL;
   genus_fname = NULL;
+  write_isom_fname = NULL;
   max_args = 10;
   num_idxs = 0;
   
@@ -197,6 +200,16 @@ int main(int argc, char* argv[])
     if (strcmp(argv[i], "-isom") == 0) {
       has_isom = true;
       is_valid = true;
+    }
+
+    // -write-isom=FILE: write the genera of the genus file with their isometries, in the format of -isom
+    if (strncmp(argv[i], "-write-isom=", 12) == 0) {
+      write_isom_fname = argv[i] + 12;
+      if (*write_isom_fname == '\0') {
+	fprintf(stderr, "Error: -write-isom needs the name of the file to write\n");
+	return EXIT_FAILURE;
+      }
+      continue;
     }
 
     if (strcmp(argv[i], "-nonlifts") == 0) {
@@ -368,6 +381,58 @@ int main(int argc, char* argv[])
       return print_param_desc(argv);
   }
 
+  // -write-isom: the genus file with the isometries omf5 finds, so that the runs with it and -isom give the
+  // same output as without -isom, without searching each genus again for its isometries. All the genera are
+  // written, to a temporary file which replaces FILE only at the end, so that a failure leaves no partial FILE.
+  if (write_isom_fname != NULL) {
+    FILE* f;
+    char* tmp_fname;
+    struct stat st_in, st_out;
+    size_t d, num_genera, size;
+    square_matrix_t* reps;
+    if ((!has_genus) || has_isom || has_quad || has_disc) {
+      fprintf(stderr, "Error: -write-isom is for a genus file given by -genus=g, without -isom and -disc: it writes all its genera\n");
+      return print_param_desc(argv);
+    }
+    if ((strcmp(write_isom_fname, genus_fname) == 0) ||
+	((stat(write_isom_fname, &st_out) == 0) && (stat(genus_fname, &st_in) == 0) &&
+	 (st_out.st_dev == st_in.st_dev) && (st_out.st_ino == st_in.st_ino))) {
+      fprintf(stderr, "Error: -write-isom would write over the genus file %s which it reads\n", genus_fname);
+      return EXIT_FAILURE;
+    }
+    num_genera = count_genera(genus_fname);
+    tmp_fname = (char*)malloc(strlen(write_isom_fname) + 5);
+    sprintf(tmp_fname, "%s.tmp", write_isom_fname);
+    f = fopen(tmp_fname, "w");
+    if (f == NULL) {
+      fprintf(stderr, "Error: could not open %s for writing\n", tmp_fname);
+      free(tmp_fname);
+      return EXIT_FAILURE;
+    }
+    fprintf(f, "[");
+    for (d = 0; d < num_genera; d++) {
+      if (d > 0)
+	fprintf(f, ",\n");
+      size = read_genus(&reps, genus_fname, d);
+      free(reps);
+      if (size > 0) {
+	genus_init_file(genus, genus_fname, d, false, !has_noreduce);
+	genus_fprint_isom(f, genus);
+	genus_clear(genus);
+      }
+      else
+	fprintf(f, "[]");
+    }
+    fprintf(f, "]\n");
+    if ((fclose(f) != 0) || (rename(tmp_fname, write_isom_fname) != 0)) {
+      fprintf(stderr, "Error: could not write %s\n", write_isom_fname);
+      free(tmp_fname);
+      return EXIT_FAILURE;
+    }
+    free(tmp_fname);
+    return EXIT_SUCCESS;
+  }
+
   // T_{p^2} is found at a given prime, and its matrix as a whole
   if (has_square && (!has_p || has_prec || has_row)) {
     fprintf(stderr, "Error: -square is for the prime of -p=p, without -prec and without -row\n");
@@ -482,8 +547,8 @@ int main(int argc, char* argv[])
     // (and of T_{p^2} with -square) with -p=p, or of T_p at the primes up to L and of T_{p^2} at the
     // primes up to sqrt(L), prime to the discriminant, with -prec=L
     if (!(has_p || has_prec) || (has_hecke && !has_p) || (has_hecke && has_prec) || has_row ||
-	has_c || has_large || has_isom || has_nonlifts || has_idxs) {
-      fprintf(stderr, "Error: a nonzero -weight is supported only with -hecke -p=p, with -p=p or with -prec=L, without -row, -cond, -large, -isom, -nonlifts and -idxs\n");
+	has_c || has_large || has_nonlifts || has_idxs) {
+      fprintf(stderr, "Error: a nonzero -weight is supported only with -hecke -p=p, with -p=p or with -prec=L, without -row, -cond, -large, -nonlifts and -idxs\n");
       genus_clear(genus);
       return EXIT_FAILURE;
     }
@@ -684,7 +749,7 @@ bool handle_flag_int_seq(const char* flag_name, const char* param_str, int** fla
 
 int print_param_desc(char* argv[])
 {
-  fprintf(stderr, "Usage: %s [-tests] [-quad=Q] [-format=f] [-prec=L] [-hecke] [-row] [-p=p] [-square] [-genus=g] [-isom] [-disc=d] [-cond=c] [-nonlifts] [-idxs=form_idxs] [-noreduce] [-transport[=M]] [-weight=a[,b]] [-embeddings[=D[,B]]] [-combo=q1,...,qk] \n", argv[0]);
+  fprintf(stderr, "Usage: %s [-tests] [-quad=Q] [-format=f] [-prec=L] [-hecke] [-row] [-p=p] [-square] [-genus=g] [-isom] [-write-isom=FILE] [-disc=d] [-cond=c] [-nonlifts] [-idxs=form_idxs] [-noreduce] [-transport[=M]] [-weight=a[,b]] [-embeddings[=D[,B]]] [-combo=q1,...,qk] \n", argv[0]);
   fprintf(stderr, "The genus can be specified in one of two ways. Either via Q and f - \n");
   fprintf(stderr, "[Q] is the quinary quadratic form (lattice) given as 15 comma-separated integers in a format specified by f,\n");
   fprintf(stderr, "[f] is either 'GG' or 'A', the former for the format in Rama-Toranria webpage, the latter for the Magma format,\n");
@@ -698,6 +763,7 @@ int print_param_desc(char* argv[])
   fprintf(stderr, "[form_idxs] is a comma-separated list of indices of forms in the space for which to compute the hecke eigenvalues. If not specified, computes for all of them.\n");
   fprintf(stderr, "If either L or p is not supplied, only decomposes the space, and finds Hecke eigenvectors.\n");
   fprintf(stderr, "If the flag -row is supplied in addition to -hecke, computes a single row.\n");
+  fprintf(stderr, "If the flag -write-isom=FILE is supplied with -genus=g, writes all the genera of the genus file g to FILE in the format of -isom, with the bases of the lattices and the isometries from the first lattice of each genus that the program uses, and computes nothing else. A run with FILE and -isom gives the same output as with g without -isom, without searching each genus again for these isometries, when FILE was written without -noreduce; when it was written with -noreduce, a run with FILE, -isom and -noreduce gives the output of g with -noreduce.\n");
   fprintf(stderr, "If the flag -square is supplied in addition to -p=p, computes also the eigenvalues of T_{p^2}, or with -hecke the Hecke matrix of T_{p^2} instead of that of T_p. The prime p may divide the discriminant, and is at most 46337.\n");
   fprintf(stderr, "If the flag -isom is supplied in addition to -genus=g, the genus includes the isometries.\n");
   fprintf(stderr, "If the flag -tests is supplied, additionally runs standard tests.\n");
