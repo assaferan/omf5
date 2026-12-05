@@ -15,6 +15,7 @@
 // System dependencies
 
 #include <assert.h>
+#include <string.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -639,10 +640,14 @@ static void genus_init_square_matrix_dims(genus_t genus, const square_matrix_t q
     genus_search(genus, slow_genus, q, h, mass, genus_size, false);
   }
 
-  hash_table_recalibrate(genus->genus_reps, slow_genus);
-    
-  hash_table_clear(slow_genus);
-    
+  if (with_dims) {
+    hash_table_recalibrate(genus->genus_reps, slow_genus);
+    hash_table_clear(slow_genus);
+  }
+  else
+    // the table of the search is kept as it is: it is used only to find the classes and isometries
+    memcpy(genus->genus_reps, slow_genus, sizeof(hash_table));
+
   assert(genus->genus_reps->num_stored > 0);
 
   if (with_dims)
