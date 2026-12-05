@@ -63,6 +63,9 @@ bool parse_matrix(Z64* Q_coeffs, const char* mat_str);
 
 size_t read_genus(square_matrix_t** genus, const char* fname, size_t disc);
 
+/* The number of genera in the genus file fname. */
+size_t count_genera(const char* fname);
+
 /***************************************************************************
  *
  * Function: read_genus_and_isom

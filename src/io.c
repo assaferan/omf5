@@ -355,6 +355,41 @@ static size_t read_genus_file(square_matrix_t** p_genus, isometry_t** p_isom,
   return genus_size;
 }
 
+// the number of genera in the list of a genus file: the elements of its outer array, up to the bracket that
+// closes it (anything after it is ignored, as by read_genus)
+size_t count_genera(const char* fname)
+{
+  FILE* genus_file;
+  char buffer[BUF_SIZE];
+  size_t num_read, i, depth = 0, num = 0;
+  bool is_done = false;
+  char c;
+
+  genus_file = fopen(fname, "r");
+  if (genus_file == NULL) {
+    fprintf(stderr, "Error: could not open the genus file %s\n", fname);
+    exit(EXIT_FAILURE);
+  }
+  while ((!is_done) && ((num_read = fread(buffer, sizeof(char), BUF_SIZE, genus_file)) > 0))
+    for (i = 0; (i < num_read) && (!is_done); i++) {
+      c = buffer[i];
+      if (c == '[')
+	depth++;
+      else if (c == ']') {
+	if (depth <= 1)
+	  is_done = true;
+	else {
+	  depth--;
+	  if (depth == 1)
+	    num++;
+	}
+      }
+    }
+  fclose(genus_file);
+
+  return num;
+}
+
 // read the genus from a file with all the genus representatives for all discriminants
 size_t read_genus(square_matrix_t** p_genus, const char* fname, size_t disc)
 {

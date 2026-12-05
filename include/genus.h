@@ -223,6 +223,10 @@ void genus_init_file(genus_t genus, const char* genus_fname, size_t disc, bool h
 
 void genus_clear(genus_t genus);
 
+/* Write the classes of the genus, with the isometries from the first one, as a genus of a genus file in the
+   format of -isom. */
+void genus_fprint_isom(FILE* f, const genus_t genus);
+
 /**************************************************************************
  *
  * Function: genus_is_trivial_cond
