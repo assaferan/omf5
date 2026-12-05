@@ -15,6 +15,7 @@
 // System dependencies
 
 #include <assert.h>
+#include <string.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -584,7 +585,17 @@ static bool genus_search(genus_t genus, hash_table_t slow_genus, const square_ma
 }
 
 /* compute the genus of a quadratic form */
+// genus_init_square_matrix, which with_dims false does not find the automorphism groups and the dimensions
+// of the spaces of the conductors: for a genus used only for its classes and isometries. dims, lut_positions
+// and num_auts are then allocated, so that genus_clear frees them, with no classes in the spaces.
+static void genus_init_square_matrix_dims(genus_t genus, const square_matrix_t q, int h, bool with_dims);
+
 void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
+{
+  genus_init_square_matrix_dims(genus, q, h, true);
+}
+
+static void genus_init_square_matrix_dims(genus_t genus, const square_matrix_t q, int h, bool with_dims)
 {
   fmpq_t mass;
   size_t genus_size;
@@ -629,14 +640,29 @@ void genus_init_square_matrix(genus_t genus, const square_matrix_t q, int h)
     genus_search(genus, slow_genus, q, h, mass, genus_size, false);
   }
 
-  hash_table_recalibrate(genus->genus_reps, slow_genus);
-    
-  hash_table_clear(slow_genus);
-    
+  if (with_dims) {
+    hash_table_recalibrate(genus->genus_reps, slow_genus);
+    hash_table_clear(slow_genus);
+  }
+  else
+    // the table of the search is kept as it is: it is used only to find the classes and isometries
+    memcpy(genus->genus_reps, slow_genus, sizeof(hash_table));
+
   assert(genus->genus_reps->num_stored > 0);
-    
-  dimensions_init(genus);
-    
+
+  if (with_dims)
+    dimensions_init(genus);
+  else {
+    slong c;
+    genus->dims = (slong*)calloc(genus->num_conductors, sizeof(slong));
+    genus->lut_positions = (slong**)malloc(genus->num_conductors * sizeof(slong*));
+    genus->num_auts = (slong**)malloc(genus->num_conductors * sizeof(slong*));
+    for (c = 0; c < genus->num_conductors; c++) {
+      genus->lut_positions[c] = (slong*)malloc(genus->genus_reps->num_stored * sizeof(slong));
+      genus->num_auts[c] = (slong*)malloc(genus->genus_reps->num_stored * sizeof(slong));
+    }
+  }
+
   fmpq_clear(mass);
   
   return;
@@ -751,7 +777,8 @@ void square_matrix_find_isometries(isometry_t* isoms, const square_matrix_t A, c
   
   // The genus of A is found from its mass, and not by looking for h lattices, since the lattices
   // of B might not all be in it. Then there could be less than h lattices in the genus.
-  genus_init_square_matrix(genus, A, -1);
+  // only the classes and the isometries of this genus are used
+  genus_init_square_matrix_dims(genus, A, -1, false);
   isometry_init(isom_B);
 
   for (i = 0; i < h; i++) {

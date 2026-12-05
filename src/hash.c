@@ -48,15 +48,111 @@ int _add(hash_table_t table, const square_matrix_t key, hash_t val, int do_push_
 /* the lookup by canonical gram matrices, below */
 static int canon_index_find(isometry_t isom, const hash_table_t table, const square_matrix_t key);
 
+/* Adds to cnt[n] the number of vectors x of the reduced gram matrix q, up to sign, with x q x^t = n, for
+   1 <= n <= bound, by the enumeration of Fincke and Pohst on q = R^t R. The bounds of each coordinate are found
+   in floating point with a margin, and the norm of each vector is computed exactly. */
+static void count_short_rec(int* cnt, int bound, const square_matrix_t q, double m[QF_RANK][QF_RANK], int i,
+			    Z64* x, double rem, bool zero_above)
+{
+  double c, r;
+  Z64 t, lo, hi, nrm;
+  int j, k;
+
+  if (i < 0) {
+    if (zero_above)
+      return;
+    nrm = 0;
+    for (j = 0; j < QF_RANK; j++)
+      for (k = 0; k < QF_RANK; k++)
+	nrm += x[j] * q[j][k] * x[k];
+    if ((nrm >= 1) && (nrm <= bound))
+      cnt[nrm]++;
+    return;
+  }
+  c = 0;
+  for (j = i + 1; j < QF_RANK; j++)
+    c -= m[i][j] * (double)x[j];
+  r = (rem > 0) ? sqrt(rem / m[i][i]) : 0;
+  lo = (Z64)ceil(c - r - 1e-6);
+  hi = (Z64)floor(c + r + 1e-6);
+  // up to sign: the last nonzero coordinate (the first one fixed) is positive
+  if (zero_above && (lo < 0))
+    lo = 0;
+  for (t = lo; t <= hi; t++) {
+    x[i] = t;
+    count_short_rec(cnt, bound, q, m, i - 1, x, rem - m[i][i] * ((double)t - c) * ((double)t - c) + 1e-9 * (1 + rem),
+		    zero_above && (t == 0));
+  }
+  x[i] = 0;
+}
+
+/* counts[k] = the number of vectors x, up to sign, with x Q x^t = 2(k+1), for k < num_norms, and, when num_diag
+   is not NULL, *num_diag = the number with 1 <= x Q x^t <= diag, for the reduced gram matrix red: the numbers
+   that short_vectors(Q, n, n, 0, 1, ...) and short_vectors(Q, diag, 1, 0, 1, ...) count, from one enumeration
+   of the vectors of norm at most the largest of these bounds, which keeps no vector. */
+static void count_short_by_norm(int* counts, int num_norms, int* num_diag, int diag, const square_matrix_t red)
+{
+  double m[QF_RANK][QF_RANK];
+  Z64 x[QF_RANK];
+  int* cnt;
+  int bound, i, j, k;
+
+  bound = 2 * num_norms;
+  if ((num_diag != NULL) && (diag > bound))
+    bound = diag;
+  for (i = 0; i < num_norms; i++)
+    counts[i] = 0;
+  if (num_diag != NULL)
+    *num_diag = 0;
+  if (bound < 1)
+    return;
+  // m: the coefficients of q(x) = sum_i m_ii (x_i + sum_{j > i} m_ij x_j)^2
+  for (i = 0; i < QF_RANK; i++)
+    for (j = 0; j < QF_RANK; j++)
+      m[i][j] = (double)red[i][j];
+  for (i = 0; i < QF_RANK; i++) {
+    for (j = i + 1; j < QF_RANK; j++)
+      m[i][j] /= m[i][i];
+    for (j = i + 1; j < QF_RANK; j++)
+      for (k = j; k < QF_RANK; k++)
+	m[j][k] -= m[i][j] * m[i][k] * m[i][i];
+  }
+  cnt = (int*)calloc(bound + 1, sizeof(int));
+  for (i = 0; i < QF_RANK; i++)
+    x[i] = 0;
+  count_short_rec(cnt, bound, red, m, QF_RANK - 1, x, (double)bound + 1e-6, true);
+  for (i = 0; i < num_norms; i++)
+    counts[i] = cnt[2 * (i + 1)];
+  if (num_diag != NULL)
+    for (i = 1; i <= diag; i++)
+      *num_diag += cnt[i];
+  free(cnt);
+#ifdef DEBUG
+  {
+    matrix_TYP *Q = matrix_TYP_init_set_square_matrix(red), *SV;
+    int c;
+    for (i = 0; i < num_norms; i++) {
+      SV = short_vectors(Q, 2 * (i + 1), 2 * (i + 1), 0, 1, &c);
+      free_mat(SV);
+      assert(c == counts[i]);
+    }
+    if (num_diag != NULL) {
+      SV = short_vectors(Q, diag, 1, 0, 1, &c);
+      free_mat(SV);
+      assert(c == *num_diag);
+    }
+    free_mat(Q);
+  }
+#endif // DEBUG
+}
+
 /* hash a form using its theta series */
 // This should be the declaration, but for some reason short_vectors doesn't restrict the pointer to be constant
 // Since we don't want to copy the matrix, we leave it at that.
 hash_t hash_form(const square_matrix_t q, W32 theta_prec)
 {
-  matrix_TYP *Q, *SV;
   square_matrix_t red;
   hash_t x;
-  int norm;
   int* num_short;
 
   assert(square_matrix_is_positive_definite(q));
@@ -65,16 +161,11 @@ hash_t hash_form(const square_matrix_t q, W32 theta_prec)
   square_matrix_set(red, q);
   if (square_matrix_is_far_from_reduced(q) && !greedy_reduce_try(red))
     square_matrix_reduce(red);
-  Q = matrix_TYP_init_set_square_matrix(red);
-  num_short = (int*)malloc(theta_prec * sizeof(int));
-  for (norm = 2; norm <= 2*theta_prec; norm += 2) {
-    SV = short_vectors(Q, norm, norm, 0, 1, &(num_short[norm/2 - 1]));
-    free_mat(SV);
-  }
+  num_short = (int*)malloc((theta_prec > 0 ? theta_prec : 1) * sizeof(int));
+  count_short_by_norm(num_short, theta_prec, NULL, 0, red);
 
   x = hash_vec(num_short, theta_prec);
 
-  free_mat(Q);
   free(num_short);
   
   return x;
@@ -135,25 +226,17 @@ void hash_table_init(hash_table_t table, hash_t hash_size)
 // the number of vectors of norm at most the largest diagonal entry, both in a reduced basis
 static void calib_counts(int* num_short, int* num_diag, const square_matrix_t q)
 {
-  matrix_TYP *Q, *SV;
   square_matrix_t red;
-  int norm, d, r;
+  int d, r;
 
   square_matrix_set(red, q);
   if (square_matrix_is_far_from_reduced(q) && !greedy_reduce_try(red))
     square_matrix_reduce(red);
-  Q = matrix_TYP_init_set_square_matrix(red);
-  for (norm = 2; norm <= 2*CALIB_MAX_THETA_PREC; norm += 2) {
-    SV = short_vectors(Q, norm, norm, 0, 1, &(num_short[norm/2 - 1]));
-    free_mat(SV);
-  }
   d = 0;
   for (r = 0; r < QF_RANK; r++)
     if (red[r][r] > d)
       d = red[r][r];
-  SV = short_vectors(Q, d, 1, 0, 1, num_diag);
-  free_mat(SV);
-  free_mat(Q);
+  count_short_by_norm(num_short, CALIB_MAX_THETA_PREC, num_diag, d, red);
   return;
 }
 
