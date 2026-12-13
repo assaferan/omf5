@@ -621,7 +621,7 @@ static aut_type emb_lpoly_type_at(emb_t E, slong n1, slong n2, slong p, int a, i
   bool *want, refuted;
   ulong ell;
 
-  assert(a > 0 && E->separated && E->has_row[n1] && E->has_row[n2]);
+  assert(a >= 0 && E->separated && E->has_row[n1] && E->has_row[n2]);
   disc = _arb_vec_init(d);
   v = _arb_vec_init(d);
   arb_init(t);
@@ -655,6 +655,16 @@ static aut_type emb_lpoly_type_at(emb_t E, slong n1, slong n2, slong p, int a, i
       res = U;
     if (z == 1)
       res = P;
+    // Siegel-Eisenstein, the constant functions of the weight 0: Tp = p^3 + p^2 + p + 1, as in lpoly_type
+    if ((res == P) && (a == 0)) {
+      for (k = 0; k < d; k++)
+	arb_sub_si(v + k, E->lam + n1 * d + k, p * p * p + p * p + p + 1, prec);
+      z = emb_is_zero(v, d, prec);
+      if (z < 0)
+	res = U;
+      if (z == 1)
+	res = F;
+    }
   }
 
   if (res == U) {
@@ -670,7 +680,7 @@ static aut_type emb_lpoly_type_at(emb_t E, slong n1, slong n2, slong p, int a, i
   // Yoshida: disc is a square in K. It is not if it is negative at some embedding, or if it is not a square
   // modulo a prime ideal: modulo ell, for f squarefree modulo ell, at an irreducible factor g of f, the norm
   // of disc to F_ell, Res(g, disc), is not a square.
-  if (res != P) {
+  if ((res != P) && (res != F)) {
     refuted = false;
     for (k = 0; (k < d) && !refuted; k++)
       refuted = arb_is_negative(disc + k);
