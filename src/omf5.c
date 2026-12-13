@@ -523,8 +523,8 @@ int main(int argc, char* argv[])
   }
   if (has_embeddings) {
 #ifdef OMF5_HAS_EMBEDDINGS
-    if (!(has_weight && (weight > 0)) || has_hecke || !(has_p || has_prec)) {
-      fprintf(stderr, "Error: -embeddings is supported only with a nonzero -weight and -p=p or -prec=L, without -hecke\n");
+    if (!has_weight || has_hecke || !(has_p || has_prec)) {
+      fprintf(stderr, "Error: -embeddings is supported only with -weight and -p=p or -prec=L, without -hecke\n");
       if (has_genus)
 	genus_clear(genus);
       return EXIT_FAILURE;
@@ -541,7 +541,7 @@ int main(int argc, char* argv[])
 #endif
   }
 
-  if (has_genus && has_weight && (weight > 0)) {
+  if (has_genus && has_weight && ((weight > 0) || has_embeddings)) {
     // weights (a, b) with a > 0
     // the Hecke matrices of T_p (of T_{p^2} with -square) with -hecke -p=p, the eigenvalues of T_p
     // (and of T_{p^2} with -square) with -p=p, or of T_p at the primes up to L and of T_{p^2} at the
