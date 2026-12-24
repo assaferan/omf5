@@ -33,6 +33,15 @@
 // factor of a lift at three of the first primes.
 #define LIFT_TYPE_MIN_PRIMES 3
 
+// At the weight 0 without -weight (eigenvalues_set_lifts), a form which has the factors of a Yoshida lift
+// at all of these primes is checked at this many more primes not dividing the discriminant, after the last
+// of them, and is of type G if it does not have them at one of these. The eigenvalues there are computed
+// for that form only. With -weight the types are still decided at LIFT_TYPE_MIN_PRIMES primes, where
+// T_{p^2} at larger primes costs much more. With -prec=100, forms of the weight 0 which are not lifts
+// have such factors at the three primes 3, 7, 13 on the lattices of discriminant 440 (not at 17) and at
+// 5, 7, 11 for 456 (not at 13).
+#define YOSHIDA_EXTRA_PRIMES 4
+
 /****************************************************************
  *
  * Type: aut_type
@@ -191,6 +200,7 @@ void eigenvalues_init_set_mat(eigenvalues_t evs, matrix_TYP* mat);
  * Arguments:
  *     + evs (eigenvalues_t) - the eigenvectors
  *     + prec (slong) - number of primes at which to test the L-poly
+ *                      (a form still of type Y is tested at YOSHIDA_EXTRA_PRIMES more)
  *     + c (slong) - the conductor
  *     + genus (const genus_t) - the genus 
  *
