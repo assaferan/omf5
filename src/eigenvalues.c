@@ -712,6 +712,16 @@ void eigenvalues_set_lifts(eigenvalues_t evs, slong prec, slong c, const genus_t
     fmpz_nextprime(p, p, true);
   }
 
+  // A form which has the factors of a Yoshida lift at these primes is checked at YOSHIDA_EXTRA_PRIMES more.
+  for (cnt = 0; cnt < YOSHIDA_EXTRA_PRIMES; cnt++) {
+    while (fmpz_divisible(genus->disc, p))
+      fmpz_nextprime(p, p, true);
+    for (i = 0; i < evs->num; i++)
+      if ((evs->lift_type[i] == Y) && (ev_is_lpoly_reducible(evs, i, fmpz_get_si(p), c, genus) != Y))
+	evs->lift_type[i] = G;
+    fmpz_nextprime(p, p, true);
+  }
+
   fmpz_clear(p);
   
   return;
