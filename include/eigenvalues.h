@@ -200,6 +200,7 @@ void eigenvalues_init_set_mat(eigenvalues_t evs, matrix_TYP* mat);
  * Arguments:
  *     + evs (eigenvalues_t) - the eigenvectors
  *     + prec (slong) - number of primes at which to test the L-poly
+ *                      (a form still of type Y is tested at YOSHIDA_EXTRA_PRIMES more)
  *     + c (slong) - the conductor
  *     + genus (const genus_t) - the genus 
  *
